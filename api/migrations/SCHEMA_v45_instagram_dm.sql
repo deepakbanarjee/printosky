@@ -139,6 +139,7 @@ CREATE OR REPLACE FUNCTION public.sla_breaches(
 RETURNS TABLE (phone text, last_inbound_at timestamptz)
 LANGUAGE sql
 STABLE
+SET search_path = ''   -- all refs qualified (public.conversation_log) or pg_catalog
 AS $$
     WITH latest AS (
         SELECT cl.phone AS ph,
@@ -162,4 +163,14 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM PUBLIC;
+-- FROM PUBLIC alone is not enough: Supabase's default privileges grant anon
+-- and authenticated directly, so they survive a revoke of the PUBLIC grant.
+-- Guarded like v44's: this file is applied to a plain Postgres by
+-- tests/test_sla_breaches_sql.py and tests/test_latest_messages_sql.py,
+-- where the anon role does not exist.
+DO $$ BEGIN
+    REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM anon;
+EXCEPTION WHEN undefined_object THEN
+    RAISE NOTICE 'role anon not found — skipping REVOKE (not a Supabase database)';
+END $$;
 GRANT EXECUTE ON FUNCTION public.sla_breaches(double precision, double precision, double precision) TO service_role;

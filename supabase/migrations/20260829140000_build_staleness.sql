@@ -19,7 +19,9 @@ ALTER TABLE store_devices
 -- compare would add a query per cycle to the same Supabase egress budget the
 -- 900s poll intervals exist to protect.
 CREATE OR REPLACE FUNCTION _store_devices_stamp_version_change()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
+RETURNS TRIGGER LANGUAGE plpgsql
+SET search_path = ''   -- NOW() is pg_catalog, always resolvable; see docs/SCHEMA.md
+AS $$
 BEGIN
     IF NEW.app_version IS DISTINCT FROM OLD.app_version THEN
         NEW.app_version_since = NOW();

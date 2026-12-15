@@ -66,6 +66,8 @@ CREATE TABLE public.ad_clicks (
 );
 DROP TABLE IF EXISTS public.instagram_threads CASCADE;
 DO $$ BEGIN CREATE ROLE service_role; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- v45 also revokes EXECUTE from anon, so that role has to exist here too.
+DO $$ BEGIN CREATE ROLE anon; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 """
 
 

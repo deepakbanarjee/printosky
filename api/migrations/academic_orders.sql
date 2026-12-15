@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS academic_orders (
 
 -- Auto-update updated_at on every row change.
 CREATE OR REPLACE FUNCTION _academic_orders_set_updated_at()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
+RETURNS TRIGGER LANGUAGE plpgsql
+SET search_path = ''   -- NOW() is pg_catalog, always resolvable; see docs/SCHEMA.md
+AS $$
 BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;

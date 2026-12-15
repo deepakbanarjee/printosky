@@ -21,7 +21,7 @@ This document is the canonical schema reference for the shared Supabase database
 | | |
 |---|---|
 | Tables | 37 |
-| Views | 2 (`epson_daily`, `konica_daily`) |
+| Views | 3 (`epson_daily`, `konica_daily`, `pb_api_calls_by_job`) — all `security_invoker=true` |
 | Foreign keys | **1** (`referral_credits.referrer_code → referrers.code`) |
 | Tables without RLS | **2** (both 18 Aug incident backups) — see [Security gaps](#security-gaps) |
 | Owning products | printosky (32), osp-academics (1), shared (3) |
@@ -770,6 +770,11 @@ B2B payment ledger.
 
 ## Views
 
+All three views are `security_invoker=true` (set 2026-12-15). Before that they
+ran as their owner (`postgres`) and so **bypassed RLS on their base tables** —
+see the `security_definer_view` entry under Security gaps. No application code
+reads any of them; they exist for ad-hoc reporting.
+
 ### `epson_daily` (VIEW) 🟦
 Per-day aggregate over `epson_jobs`.
 
@@ -780,20 +785,117 @@ Per-day aggregate over `konica_jobs`.
 
 `day` (date) · `store_id` · `job_count` · `total_pages` · `mono_pages` · `colour_pages` · `total_copies`
 
+### `pb_api_calls_by_job` (VIEW) 🟦
+Per-job aggregate over `pb_api_calls` — project-builder AI spend and token usage.
+`anon` grant revoked 2026-12-15 as well as the invoker change, since nothing reads it.
+
+`job_token` · `engine` · `university` · `started_at` · `finished_at` · `call_count` · token sums · `total_cost_usd` · `total_cost_inr` · `slowest_call_ms` · `total_engine_ms` · `error_count`
+
 ---
 
 ## Security gaps
 
 Checked against `pg_class.relrowsecurity` on 2026-08-29. `project_builder_orders`, `referrers` and `referral_credits` were listed here as RLS-disabled; **all three now have RLS enabled** and the risk described below no longer applies to them.
 
-**Two tables still have RLS disabled**, and both are incident leftovers rather than product tables:
+**No table in `public` has RLS disabled.** The last two were the 18 Aug incident leftovers below; RLS was enabled and the `anon`/`authenticated` grants revoked on 2026-12-15, after a Supabase advisor flagged them as `rls_disabled_in_public` (critical). Their rows were preserved (339 + 811).
 
 | Table | Status | Risk |
 |---|---|---|
-| `backup_20260818_nattika_counters` | **RLS disabled** | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Readable with the anon key. |
-| `backup_20260818_nattika_epson_jobs` | **RLS disabled** | 811 rows of Nattika Epson job history — filenames and user names among them. Readable with the anon key. |
+| `backup_20260818_nattika_counters` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Was readable **and writable** with the anon key until 2026-12-15. |
+| `backup_20260818_nattika_epson_jobs` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 811 rows of Nattika Epson job history — filenames and user names among them. Was readable **and writable** with the anon key until 2026-12-15. |
 
-**Recommended action:** drop both once the incident data is confirmed no longer needed, and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
+### `function_search_path_mutable` — closed 2026-12-15
+
+`_academic_orders_set_updated_at`, `_manuscript_transcripts_set_updated_at`,
+`_store_devices_stamp_version_change` and `sla_breaches` had no `search_path`
+set, so a caller could change which schema an unqualified name resolved to. All
+four are `SECURITY INVOKER`, which limits the blast radius, but the linter flags
+them regardless.
+
+Pinned to `SET search_path = ''` on all four. That is safe because every object
+reference is already qualified (`public.conversation_log` in `sla_breaches`) and
+the rest are `pg_catalog` built-ins (`now()`, `make_interval()`), which resolve
+without a `search_path` since `pg_catalog` is always searched implicitly.
+
+Verified on the live database, not just by the linter:
+
+- `sla_breaches` reads all 8 172 `conversation_log` rows and returns 111 breaches
+  over a 5-year window (0 over the default 48 h), so it genuinely still queries
+  the table.
+- All three triggers were fired by an `UPDATE ... RETURNING` inside a transaction
+  that was then rolled back: each overrode a deliberately-wrong `'epoch'` value
+  (or stamped `app_version_since`) with `now()`. Rollback confirmed: zero epoch
+  rows and zero probe version strings remain.
+- The patched `SCHEMA_v45_instagram_dm.sql` text was replayed verbatim against
+  the database to prove a fresh apply reproduces the hardened function rather
+  than regressing it.
+
+The same `SET search_path = ''` was added to the six migration files that create
+these functions, so re-applying migrations keeps the fix.
+
+**`anon` EXECUTE on `sla_breaches` — revoked 2026-12-15.** The ACL was
+`{postgres=X,anon=X,authenticated=X,service_role=X}`: `anon` held `EXECUTE`
+despite v44/v45's `REVOKE ALL ... FROM PUBLIC`, because that only drops the
+PUBLIC pseudo-role grant while Supabase's default privileges grant `anon`
+directly. v44's own comment states the intent — "v16 already revoked anon's read
+on `conversation_log`, and this keeps the function from becoming a way around
+that" — so the revoke was always meant to bite and simply did not.
+
+Safe to revoke because the only caller, `db_cloud._sla_breaches_rpc()` via
+`api/index.py:2950`, runs on `SUPABASE_SERVICE_KEY`. Vercel's API refused to list
+that project's env vars (403), so this was established from the database instead:
+`processed_webhooks` holds 2 431 rows, newest 2026-12-14, and it has RLS enabled
+with no policies — only `service_role` can write there. (`db_cloud._client()`
+falls back to `SUPABASE_KEY`, the anon key, when the service key is absent, which
+is why this mattered.)
+
+Verified after: ACL is `{postgres=X,authenticated=X,service_role=X}`,
+`anon` EXECUTE false, `service_role` EXECUTE true, function still returns 111
+rows over a 5-year window. An explicit `REVOKE ... FROM anon` was added to both
+v44 and v45, since `CREATE OR REPLACE` preserves an ACL but a drop-and-recreate
+would let Supabase's default privileges grant `anon` again. v44's copy is wrapped
+in a `DO ... EXCEPTION WHEN undefined_object` guard, matching how that file
+already guards its `service_role` GRANT. v45's revoke is guarded the same way,
+after two red CI runs: **two** harnesses apply these migrations to a plain
+`postgres:16` — `tests/test_sla_breaches_sql.py` and
+`tests/test_latest_messages_sql.py` — and each creates only `service_role`.
+Guarding the migration covers every harness, present and future; creating the
+role in each harness does not, which is how the second red run happened.
+
+**Still open:** `authenticated` retains `EXECUTE`. Not revoked — the ask was
+`anon`, and it is a narrower concern since a logged-in staff session is already
+trusted with `conversation_log` by the `auth.role() = 'authenticated'` policy.
+
+### `security_definer_view` — closed 2026-12-15
+
+`konica_daily`, `epson_daily` and `pb_api_calls_by_job` were `SECURITY DEFINER`
+(owner `postgres`, no `security_invoker`), with `SELECT` granted to `anon`.
+Their base tables all deny `anon` — `konica_jobs` and `epson_jobs` have a policy
+requiring `auth.role() = 'authenticated'`, and `pb_api_calls` has no policy at
+all — but the views ignored that. Measured as `anon` before the fix:
+
+| Probe | Rows returned as `anon` |
+|---|---|
+| `konica_jobs` / `epson_jobs` / `pb_api_calls` (direct) | 0 · 0 · 0 |
+| `konica_daily` / `epson_daily` / `pb_api_calls_by_job` (views) | 217 · 285 · 712 |
+
+`pb_api_calls_by_job` was the worst of the three: it exposed per-job AI spend and
+`job_token`, and `job_token` is also the object name of the generated preview in
+the **public** `incoming-files` bucket (`project-builder/previews-v*/<job_token>.docx`).
+Three of the leaked tokens were confirmed to match stored objects, so the view
+gave an unauthenticated path from "read a view" to "download a customer's
+generated document".
+
+Fixed by `security_invoker = true` on all three, plus revoking the `anon` grant
+on `pb_api_calls_by_job`. Verified: all three now return 0 rows as `anon`, and
+the advisor no longer reports `security_definer_view`.
+
+**Still open:** the `incoming-files`, `manuscripts` and `academic-outputs`
+buckets are `public = true`, so any object name that leaks anywhere else is
+still fetchable without auth. That is a separate decision — the store PC
+download flow relies on public URLs.
+
+**Recommended action:** the exposure is closed, but the tables are still dead weight — drop both once the incident data is confirmed no longer needed (see SPRINT_BACKLOG S9-12), and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
 
 ---
 

@@ -48,6 +48,7 @@ CREATE OR REPLACE FUNCTION public.sla_breaches(
 RETURNS TABLE (phone text, last_inbound_at timestamptz)
 LANGUAGE sql
 STABLE
+SET search_path = ''   -- all refs qualified (public.conversation_log) or pg_catalog
 AS $$
     WITH latest AS (
         SELECT cl.phone AS ph,
@@ -78,6 +79,15 @@ $$;
 -- v16 already revoked anon's read on conversation_log, and this keeps the
 -- function from becoming a way around that.
 REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM PUBLIC;
+-- FROM PUBLIC alone is not enough: Supabase's default privileges grant anon
+-- and authenticated directly, so they survive a revoke of the PUBLIC grant.
+-- Guarded like the GRANT below, so this file still applies against a plain
+-- Postgres where the anon role does not exist.
+DO $$ BEGIN
+    REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM anon;
+EXCEPTION WHEN undefined_object THEN
+    RAISE NOTICE 'role anon not found — skipping REVOKE (not a Supabase database)';
+END $$;
 
 -- service_role always exists on Supabase; the guard is so this file still
 -- applies against a plain Postgres (a local dev database, or the test harness)
