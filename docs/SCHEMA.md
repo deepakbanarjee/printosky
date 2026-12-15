@@ -855,12 +855,12 @@ rows over a 5-year window. An explicit `REVOKE ... FROM anon` was added to both
 v44 and v45, since `CREATE OR REPLACE` preserves an ACL but a drop-and-recreate
 would let Supabase's default privileges grant `anon` again. v44's copy is wrapped
 in a `DO ... EXCEPTION WHEN undefined_object` guard, matching how that file
-already guards its `service_role` GRANT. v45's is bare, matching *its* style of
-granting `service_role` unguarded, so `tests/test_sla_breaches_sql.py` creates
-the `anon` role alongside the `service_role` it already created — the harness
-supplies the roles rather than the migration being excerpted or weakened. A
-first attempt left v45 bare without that harness change and reddened CI, which
-applies both migrations to a plain `postgres:16` where neither role exists.
+already guards its `service_role` GRANT. v45's revoke is guarded the same way,
+after two red CI runs: **two** harnesses apply these migrations to a plain
+`postgres:16` — `tests/test_sla_breaches_sql.py` and
+`tests/test_latest_messages_sql.py` — and each creates only `service_role`.
+Guarding the migration covers every harness, present and future; creating the
+role in each harness does not, which is how the second red run happened.
 
 **Still open:** `authenticated` retains `EXECUTE`. Not revoked — the ask was
 `anon`, and it is a narrower concern since a logged-in staff session is already
