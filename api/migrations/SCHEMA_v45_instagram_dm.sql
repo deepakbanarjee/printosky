@@ -163,4 +163,7 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM PUBLIC;
+-- FROM PUBLIC alone is not enough: Supabase's default privileges grant anon
+-- and authenticated directly, so they survive a revoke of the PUBLIC grant.
+REVOKE ALL ON FUNCTION public.sla_breaches(double precision, double precision, double precision) FROM anon;
 GRANT EXECUTE ON FUNCTION public.sla_breaches(double precision, double precision, double precision) TO service_role;

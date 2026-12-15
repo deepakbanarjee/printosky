@@ -833,13 +833,34 @@ Verified on the live database, not just by the linter:
 The same `SET search_path = ''` was added to the six migration files that create
 these functions, so re-applying migrations keeps the fix.
 
-**Noted while checking, not changed:** `sla_breaches`'s ACL is
-`{postgres=X,anon=X,authenticated=X,service_role=X}` — `anon` and `authenticated`
-still hold `EXECUTE` despite v45's `REVOKE ALL ... FROM PUBLIC`, because that
-only drops the PUBLIC pseudo-role grant while Supabase's default privileges
-grant those roles directly. Harmless today: the function is `SECURITY INVOKER`
-and `conversation_log`'s RLS denies `anon`, so an anon call returns 0 rows
-(measured). Still worth revoking to match the migration's evident intent.
+**`anon` EXECUTE on `sla_breaches` — revoked 2026-12-15.** The ACL was
+`{postgres=X,anon=X,authenticated=X,service_role=X}`: `anon` held `EXECUTE`
+despite v44/v45's `REVOKE ALL ... FROM PUBLIC`, because that only drops the
+PUBLIC pseudo-role grant while Supabase's default privileges grant `anon`
+directly. v44's own comment states the intent — "v16 already revoked anon's read
+on `conversation_log`, and this keeps the function from becoming a way around
+that" — so the revoke was always meant to bite and simply did not.
+
+Safe to revoke because the only caller, `db_cloud._sla_breaches_rpc()` via
+`api/index.py:2950`, runs on `SUPABASE_SERVICE_KEY`. Vercel's API refused to list
+that project's env vars (403), so this was established from the database instead:
+`processed_webhooks` holds 2 431 rows, newest 2026-12-14, and it has RLS enabled
+with no policies — only `service_role` can write there. (`db_cloud._client()`
+falls back to `SUPABASE_KEY`, the anon key, when the service key is absent, which
+is why this mattered.)
+
+Verified after: ACL is `{postgres=X,authenticated=X,service_role=X}`,
+`anon` EXECUTE false, `service_role` EXECUTE true, function still returns 111
+rows over a 5-year window. An explicit `REVOKE ... FROM anon` was added to both
+v44 and v45, since `CREATE OR REPLACE` preserves an ACL but a drop-and-recreate
+would let Supabase's default privileges grant `anon` again. v44's copy is wrapped
+in a `DO ... EXCEPTION WHEN undefined_object` guard, matching how that file
+already guards its `service_role` GRANT so it still applies against a plain
+Postgres with no `anon` role.
+
+**Still open:** `authenticated` retains `EXECUTE`. Not revoked — the ask was
+`anon`, and it is a narrower concern since a logged-in staff session is already
+trusted with `conversation_log` by the `auth.role() = 'authenticated'` policy.
 
 ### `security_definer_view` — closed 2026-12-15
 
