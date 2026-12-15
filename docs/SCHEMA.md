@@ -786,14 +786,14 @@ Per-day aggregate over `konica_jobs`.
 
 Checked against `pg_class.relrowsecurity` on 2026-08-29. `project_builder_orders`, `referrers` and `referral_credits` were listed here as RLS-disabled; **all three now have RLS enabled** and the risk described below no longer applies to them.
 
-**Two tables still have RLS disabled**, and both are incident leftovers rather than product tables:
+**No table in `public` has RLS disabled.** The last two were the 18 Aug incident leftovers below; RLS was enabled and the `anon`/`authenticated` grants revoked on 2026-12-15, after a Supabase advisor flagged them as `rls_disabled_in_public` (critical). Their rows were preserved (339 + 811).
 
 | Table | Status | Risk |
 |---|---|---|
-| `backup_20260818_nattika_counters` | **RLS disabled** | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Readable with the anon key. |
-| `backup_20260818_nattika_epson_jobs` | **RLS disabled** | 811 rows of Nattika Epson job history — filenames and user names among them. Readable with the anon key. |
+| `backup_20260818_nattika_counters` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Was readable **and writable** with the anon key until 2026-12-15. |
+| `backup_20260818_nattika_epson_jobs` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 811 rows of Nattika Epson job history — filenames and user names among them. Was readable **and writable** with the anon key until 2026-12-15. |
 
-**Recommended action:** drop both once the incident data is confirmed no longer needed, and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
+**Recommended action:** the exposure is closed, but the tables are still dead weight — drop both once the incident data is confirmed no longer needed (see SPRINT_BACKLOG S9-12), and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
 
 ---
 
