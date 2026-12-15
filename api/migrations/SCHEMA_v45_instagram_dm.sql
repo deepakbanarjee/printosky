@@ -139,6 +139,7 @@ CREATE OR REPLACE FUNCTION public.sla_breaches(
 RETURNS TABLE (phone text, last_inbound_at timestamptz)
 LANGUAGE sql
 STABLE
+SET search_path = ''   -- all refs qualified (public.conversation_log) or pg_catalog
 AS $$
     WITH latest AS (
         SELECT cl.phone AS ph,

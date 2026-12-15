@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS manuscript_transcripts (
 
 -- Trigger to auto-update updated_at on row changes
 CREATE OR REPLACE FUNCTION _manuscript_transcripts_set_updated_at()
-RETURNS TRIGGER LANGUAGE plpgsql AS $$
+RETURNS TRIGGER LANGUAGE plpgsql
+SET search_path = ''   -- NOW() is pg_catalog, always resolvable; see docs/SCHEMA.md
+AS $$
 BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;

@@ -804,6 +804,43 @@ Checked against `pg_class.relrowsecurity` on 2026-08-29. `project_builder_orders
 | `backup_20260818_nattika_counters` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Was readable **and writable** with the anon key until 2026-12-15. |
 | `backup_20260818_nattika_epson_jobs` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 811 rows of Nattika Epson job history — filenames and user names among them. Was readable **and writable** with the anon key until 2026-12-15. |
 
+### `function_search_path_mutable` — closed 2026-12-15
+
+`_academic_orders_set_updated_at`, `_manuscript_transcripts_set_updated_at`,
+`_store_devices_stamp_version_change` and `sla_breaches` had no `search_path`
+set, so a caller could change which schema an unqualified name resolved to. All
+four are `SECURITY INVOKER`, which limits the blast radius, but the linter flags
+them regardless.
+
+Pinned to `SET search_path = ''` on all four. That is safe because every object
+reference is already qualified (`public.conversation_log` in `sla_breaches`) and
+the rest are `pg_catalog` built-ins (`now()`, `make_interval()`), which resolve
+without a `search_path` since `pg_catalog` is always searched implicitly.
+
+Verified on the live database, not just by the linter:
+
+- `sla_breaches` reads all 8 172 `conversation_log` rows and returns 111 breaches
+  over a 5-year window (0 over the default 48 h), so it genuinely still queries
+  the table.
+- All three triggers were fired by an `UPDATE ... RETURNING` inside a transaction
+  that was then rolled back: each overrode a deliberately-wrong `'epoch'` value
+  (or stamped `app_version_since`) with `now()`. Rollback confirmed: zero epoch
+  rows and zero probe version strings remain.
+- The patched `SCHEMA_v45_instagram_dm.sql` text was replayed verbatim against
+  the database to prove a fresh apply reproduces the hardened function rather
+  than regressing it.
+
+The same `SET search_path = ''` was added to the six migration files that create
+these functions, so re-applying migrations keeps the fix.
+
+**Noted while checking, not changed:** `sla_breaches`'s ACL is
+`{postgres=X,anon=X,authenticated=X,service_role=X}` — `anon` and `authenticated`
+still hold `EXECUTE` despite v45's `REVOKE ALL ... FROM PUBLIC`, because that
+only drops the PUBLIC pseudo-role grant while Supabase's default privileges
+grant those roles directly. Harmless today: the function is `SECURITY INVOKER`
+and `conversation_log`'s RLS denies `anon`, so an anon call returns 0 rows
+(measured). Still worth revoking to match the migration's evident intent.
+
 ### `security_definer_view` — closed 2026-12-15
 
 `konica_daily`, `epson_daily` and `pb_api_calls_by_job` were `SECURITY DEFINER`
