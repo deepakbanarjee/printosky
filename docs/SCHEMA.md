@@ -21,7 +21,7 @@ This document is the canonical schema reference for the shared Supabase database
 | | |
 |---|---|
 | Tables | 37 |
-| Views | 2 (`epson_daily`, `konica_daily`) |
+| Views | 3 (`epson_daily`, `konica_daily`, `pb_api_calls_by_job`) — all `security_invoker=true` |
 | Foreign keys | **1** (`referral_credits.referrer_code → referrers.code`) |
 | Tables without RLS | **2** (both 18 Aug incident backups) — see [Security gaps](#security-gaps) |
 | Owning products | printosky (32), osp-academics (1), shared (3) |
@@ -770,6 +770,11 @@ B2B payment ledger.
 
 ## Views
 
+All three views are `security_invoker=true` (set 2026-12-15). Before that they
+ran as their owner (`postgres`) and so **bypassed RLS on their base tables** —
+see the `security_definer_view` entry under Security gaps. No application code
+reads any of them; they exist for ad-hoc reporting.
+
 ### `epson_daily` (VIEW) 🟦
 Per-day aggregate over `epson_jobs`.
 
@@ -779,6 +784,12 @@ Per-day aggregate over `epson_jobs`.
 Per-day aggregate over `konica_jobs`.
 
 `day` (date) · `store_id` · `job_count` · `total_pages` · `mono_pages` · `colour_pages` · `total_copies`
+
+### `pb_api_calls_by_job` (VIEW) 🟦
+Per-job aggregate over `pb_api_calls` — project-builder AI spend and token usage.
+`anon` grant revoked 2026-12-15 as well as the invoker change, since nothing reads it.
+
+`job_token` · `engine` · `university` · `started_at` · `finished_at` · `call_count` · token sums · `total_cost_usd` · `total_cost_inr` · `slowest_call_ms` · `total_engine_ms` · `error_count`
 
 ---
 
@@ -792,6 +803,35 @@ Checked against `pg_class.relrowsecurity` on 2026-08-29. `project_builder_orders
 |---|---|---|
 | `backup_20260818_nattika_counters` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 339 rows of Nattika printer counters, snapshotted by hand during the 18 Aug incident. Was readable **and writable** with the anon key until 2026-12-15. |
 | `backup_20260818_nattika_epson_jobs` | RLS enabled 2026-12-15, no policies (fail closed); `anon`/`authenticated` revoked | 811 rows of Nattika Epson job history — filenames and user names among them. Was readable **and writable** with the anon key until 2026-12-15. |
+
+### `security_definer_view` — closed 2026-12-15
+
+`konica_daily`, `epson_daily` and `pb_api_calls_by_job` were `SECURITY DEFINER`
+(owner `postgres`, no `security_invoker`), with `SELECT` granted to `anon`.
+Their base tables all deny `anon` — `konica_jobs` and `epson_jobs` have a policy
+requiring `auth.role() = 'authenticated'`, and `pb_api_calls` has no policy at
+all — but the views ignored that. Measured as `anon` before the fix:
+
+| Probe | Rows returned as `anon` |
+|---|---|
+| `konica_jobs` / `epson_jobs` / `pb_api_calls` (direct) | 0 · 0 · 0 |
+| `konica_daily` / `epson_daily` / `pb_api_calls_by_job` (views) | 217 · 285 · 712 |
+
+`pb_api_calls_by_job` was the worst of the three: it exposed per-job AI spend and
+`job_token`, and `job_token` is also the object name of the generated preview in
+the **public** `incoming-files` bucket (`project-builder/previews-v*/<job_token>.docx`).
+Three of the leaked tokens were confirmed to match stored objects, so the view
+gave an unauthenticated path from "read a view" to "download a customer's
+generated document".
+
+Fixed by `security_invoker = true` on all three, plus revoking the `anon` grant
+on `pb_api_calls_by_job`. Verified: all three now return 0 rows as `anon`, and
+the advisor no longer reports `security_definer_view`.
+
+**Still open:** the `incoming-files`, `manuscripts` and `academic-outputs`
+buckets are `public = true`, so any object name that leaks anywhere else is
+still fetchable without auth. That is a separate decision — the store PC
+download flow relies on public URLs.
 
 **Recommended action:** the exposure is closed, but the tables are still dead weight — drop both once the incident data is confirmed no longer needed (see SPRINT_BACKLOG S9-12), and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
 
