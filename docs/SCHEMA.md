@@ -892,8 +892,90 @@ the advisor no longer reports `security_definer_view`.
 
 **Still open:** the `incoming-files`, `manuscripts` and `academic-outputs`
 buckets are `public = true`, so any object name that leaks anywhere else is
-still fetchable without auth. That is a separate decision — the store PC
-download flow relies on public URLs.
+still fetchable without auth — see [Storage buckets](#storage-buckets) below.
+
+### Storage buckets
+
+Four buckets. `notes` was built private from the start and is the pattern the
+others should follow: `upload_note_pdf()` stores a **path**, and
+`note_signed_url()` mints a short-lived signed URL at read time.
+
+| Bucket | `public` | Objects | Anon write? |
+|---|---|---|---|
+| `incoming-files` | **true** | 393 | no (no policy) |
+| `manuscripts` | **true** | 49 | **no — revoked 2026-12-15** |
+| `academic-outputs` | **true** | 0 | no (no policy) |
+| `notes` | false | — | no |
+
+#### Anon write and delete on `manuscripts` — closed 2026-12-15
+
+The bucket carried four policies granting the `public` role — which `anon`
+inherits — `SELECT`, `INSERT`, `UPDATE` and `DELETE` on its objects
+("Public Read Access", "Anyone Can Upload", "Anyone Can Update", "Anyone Can
+Delete", each `USING (bucket_id = 'manuscripts')`). `anon` also holds
+table-level `SELECT/INSERT/UPDATE/DELETE` on `storage.objects`, so anyone with
+the project's anon key — it ships in `website/dtp.html:354`, as Supabase
+intends — could **enumerate all 49 customer manuscripts and overwrite or delete
+any of them** through the Storage API. This was worse than a read leak: it was
+anonymous write.
+
+Measured before and after with `set local role`:
+
+| Probe | Before | After |
+|---|---|---|
+| `storage.objects` in `manuscripts`, as `anon` | 49 rows | **0 rows** |
+| same, as `authenticated` | 49 rows | 49 rows |
+
+Replaced with `authenticated`-only policies
+(`manuscripts_{read,insert,update,delete}_authenticated`) in
+`supabase/migrations/20261215183000_manuscripts_storage_require_authenticated.sql`.
+Nothing legitimate lost access: `dtp.html` already calls `ensureAuth()` for a
+real `supabase_jwt` from `/.netlify/functions/auth` and re-auths and retries on a
+401 (`sbAuthFail`) — the `|| SUPABASE_KEY` fallback in its fetch headers is
+exactly what these policies were propping up — and the server-side tools
+(`tools/sync_local_to_supabase.py`, `tools/fix_old_transcripts.py`) use the
+service key, which bypasses RLS.
+
+SQL-level `DELETE` could not be used to prove the exploit: a
+`storage.protect_delete()` trigger blocks direct deletion from storage tables.
+The Storage API path is the one the policy governs, and proving it would have
+meant deleting a real customer file, so the policy text and the `anon`
+table-grant are the evidence here, not a measured delete.
+
+#### Public downloads — still open
+
+All three buckets are still `public = true`, so
+`/storage/v1/object/public/<bucket>/<name>` bypasses RLS entirely and any known
+object name is fetchable by anyone. Names are not all unguessable
+(`WA_2026-04-30_photo.jpg`), and `pb_api_calls_by_job` leaked preview tokens
+until it was fixed above.
+
+Flipping `public = false` is **not** a toggle — it breaks every current reader:
+
+- `store_puller.download_url()` does a plain unauthenticated `requests.get` of
+  `jobs.file_url`. **173 live jobs** (172 `Pending`, 1 `Paid`) hold a
+  `/object/public/` URL right now, so the store would stop printing them.
+- 314 persisted public URLs across `jobs.file_url` (282) and
+  `manuscript_transcripts.pdf_url` (32) would all 400.
+- Seven browser pages hard-code the public prefix:
+  `project-builder-v2/v3/v4.html`, `order/order-ui.js`, `dtp.html` (3 sites),
+  `drdivyam/studio.html`.
+- Four tools fetch public manuscript URLs: `cloud_transcription_worker.py`,
+  `reanalyze_manuscript.py`, `fix_old_transcripts.py`,
+  `sync_local_to_supabase.py`.
+- Nine server-side producers return `get_public_url()` (`db_cloud.py` ×5,
+  `api/handlers_pb.py` ×3, `format_fix_v3/v4_persistence.py`,
+  `academic_pipeline_worker.py`).
+
+The migration is: mint signed URLs at **read** time rather than storing them, as
+`notes` already does. A consumer can convert an existing stored public URL to an
+object key — `tools/storage_cleanup.py:object_key()` already parses that form —
+so no backfill of the 314 rows is needed. Browser pages need a signing endpoint
+behind staff auth.
+
+Order matters: the code must be deployed **and every store PC must have pulled
+it** (`PULL_UPDATE.bat`; store PCs keep running whatever they last pulled) before
+the buckets are flipped. Flipping first stops printing.
 
 **Recommended action:** the exposure is closed, but the tables are still dead weight — drop both once the incident data is confirmed no longer needed (see SPRINT_BACKLOG S9-12), and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
 
