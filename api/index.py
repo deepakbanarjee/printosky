@@ -2568,6 +2568,7 @@ from api.handlers_admin import (  # noqa: E402
     _handle_admin_upload_token,
     _handle_admin_notes_queue,
     _handle_admin_notes_moderate,
+    _handle_admin_sign_storage,
 )
 
 
@@ -3925,6 +3926,10 @@ class handler(BaseHTTPRequestHandler):
         # ── Notes marketplace: moderation queue ───────────────────────────────
         if self.path == "/admin/notes-queue" or self.path.startswith("/admin/notes-queue?"):
             _handle_admin_notes_queue(self)
+            return
+
+        if self.path.startswith("/admin/storage/sign"):
+            _handle_admin_sign_storage(self)
             return
 
         if self.path == "/cron/sla-check" or self.path.startswith("/cron/sla-check?"):

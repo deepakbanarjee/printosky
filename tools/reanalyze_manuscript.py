@@ -53,26 +53,18 @@ def reanalyze_file(filename_query):
     
     log.info(f"Found record: {filename} (ID: {job_id}) — Mode: {mode}")
 
-    # Download PDF
-    import urllib.parse
-    import httpx
-    encoded = urllib.parse.quote(filename)
-    public_url = f"{url}/storage/v1/object/public/manuscripts/{encoded}"
-    
+    # Download PDF through the authenticated client. This used to try the
+    # bucket's public URL first and fall back to the client on a non-200; the
+    # public attempt stops working once the bucket is private, and the
+    # fallback was already doing the real work.
     temp_pdf = os.path.join(project_root, "_tmp_watcher", f"reanalyze_{filename}")
     os.makedirs(os.path.dirname(temp_pdf), exist_ok=True)
-    
+
     log.info(f"Downloading PDF scan for {filename}...")
     try:
-        with httpx.Client(http2=True) as http_c:
-            r = http_c.get(public_url)
-            if r.status_code == 200:
-                with open(temp_pdf, "wb") as f:
-                    f.write(r.content)
-            else:
-                pdf_bytes = sb.storage.from_("manuscripts").download(filename)
-                with open(temp_pdf, "wb") as f:
-                    f.write(pdf_bytes)
+        pdf_bytes = sb.storage.from_("manuscripts").download(filename)
+        with open(temp_pdf, "wb") as f:
+            f.write(pdf_bytes)
     except Exception as e:
         log.error(f"Download failed: {e}")
         return

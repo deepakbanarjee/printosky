@@ -942,7 +942,7 @@ The Storage API path is the one the policy governs, and proving it would have
 meant deleting a real customer file, so the policy text and the `anon`
 table-grant are the evidence here, not a measured delete.
 
-#### Public downloads — still open
+#### Public downloads — readers migrated, flip still pending
 
 All three buckets are still `public = true`, so
 `/storage/v1/object/public/<bucket>/<name>` bypasses RLS entirely and any known
@@ -950,32 +950,84 @@ object name is fetchable by anyone. Names are not all unguessable
 (`WA_2026-04-30_photo.jpg`), and `pb_api_calls_by_job` leaked preview tokens
 until it was fixed above.
 
-Flipping `public = false` is **not** a toggle — it breaks every current reader:
+**The readers have been migrated to signed URLs; the flip itself has not been
+done.** Flipping is not a toggle — before the migration it would have broken
+every reader at once:
 
 - `store_puller.download_url()` does a plain unauthenticated `requests.get` of
-  `jobs.file_url`. **173 live jobs** (172 `Pending`, 1 `Paid`) hold a
-  `/object/public/` URL right now, so the store would stop printing them.
+  `jobs.file_url`. **173 live jobs** (172 `Pending`, 1 `Paid`) held a
+  `/object/public/` URL, so the store would have stopped printing them.
 - 314 persisted public URLs across `jobs.file_url` (282) and
-  `manuscript_transcripts.pdf_url` (32) would all 400.
-- Seven browser pages hard-code the public prefix:
-  `project-builder-v2/v3/v4.html`, `order/order-ui.js`, `dtp.html` (3 sites),
-  `drdivyam/studio.html`.
-- Four tools fetch public manuscript URLs: `cloud_transcription_worker.py`,
-  `reanalyze_manuscript.py`, `fix_old_transcripts.py`,
-  `sync_local_to_supabase.py`.
-- Nine server-side producers return `get_public_url()` (`db_cloud.py` ×5,
-  `api/handlers_pb.py` ×3, `format_fix_v3/v4_persistence.py`,
-  `academic_pipeline_worker.py`).
+  `manuscript_transcripts.pdf_url` (32).
 
-The migration is: mint signed URLs at **read** time rather than storing them, as
-`notes` already does. A consumer can convert an existing stored public URL to an
-object key — `tools/storage_cleanup.py:object_key()` already parses that form —
-so no backfill of the 314 rows is needed. Browser pages need a signing endpoint
-behind staff auth.
+##### How it works now
 
-Order matters: the code must be deployed **and every store PC must have pulled
-it** (`PULL_UPDATE.bat`; store PCs keep running whatever they last pulled) before
-the buckets are flipped. Flipping first stops printing.
+`db_cloud.storage_ref()` reduces whatever a row holds — a stored public URL, an
+already-signed URL, or a bare object key — to `(bucket, object_key)`, and
+`db_cloud.signed_url()` mints a one-hour URL for it. This mirrors
+`tools/storage_cleanup.py:object_key()`, which learned the hard way that
+comparing raw URL strings reports live files as unreferenced.
+
+**Writers were deliberately left alone.** `jobs.file_url`,
+`manuscript_transcripts.pdf_url` and `pb_operator_queue.delivered_download_url`
+keep storing the permanent public-form URL, which is now a *reference* rather
+than a working link. That means no backfill of the 314 rows, and old and new
+rows read identically. Readers sign at read time:
+
+| Reader | How |
+|---|---|
+| `store_puller.download_url()` | `_sign()` → `db_cloud.signed_url()` before the GET |
+| `db_cloud.get_media_url()` | returns a signed URL (was `get_public_url`) |
+| `db_cloud.upload_pb_doc()`, operator-queue delivery | signed link returned, public-form reference stored |
+| `api/handlers_pb.py` preview v2/v3/v4, `v4_persistence.upload_result_docx()` | `signed_url(path)` |
+| `jobs.html`, `admin.html`, `print-queue.html`, `dtp.html` | `storageUrl()` → `GET /admin/storage/sign` |
+| `project-builder-v2/v3/v4.html` | prefer the server's `download_url`; public path kept only as a fallback for an older API build |
+| `tools/cloud_transcription_worker.py`, `tools/reanalyze_manuscript.py` | authenticated `sb.storage.from_().download()` |
+
+Two corrections to the earlier inventory, found while doing the work:
+
+1. **v2 and v3 never returned the URL at all.** Both computed it, checked it for
+   emptiness, then discarded it — the browser rebuilt
+   `/object/public/...` from `file_token`. They now return `download_url`.
+2. **`website/drdivyam/studio.html` is not a consumer of these buckets.** Its
+   `study_materials` table does not exist in this project and its
+   `uploadUrl`/`publicUrl` backend is not in this repo — it points at a
+   different Supabase project. Left alone.
+
+`GET /admin/storage/sign?ref=...` (`api/handlers_admin.py`) is the console path:
+the service key signs for any bucket, including `incoming-files`, which has no
+SELECT policy at all so no browser role can sign for it directly. It accepts a
+staff PIN, the admin password, *or* the console's Supabase session JWT —
+`print-queue.html` signs in with the admin password and keeps no PIN.
+
+`signed_url()` is deliberately **fail-soft**: if signing fails it alerts through
+`ops_watchdog` (`storage.sign`) and returns the stored reference unchanged. That
+is what makes this safe to pull onto a store PC *before* the flip. After the
+flip a signing failure is loud and the download fails cleanly.
+
+##### What is left
+
+Flipping `public = false` on `incoming-files`, `manuscripts` and
+`academic-outputs`. Order matters: this code must be deployed **and every store
+PC must have pulled it** (`PULL_UPDATE.bat`; store PCs keep running whatever
+they last pulled) first. Flipping before that stops printing.
+
+#### Staff and customers share one role
+
+`authenticated` does not mean "staff". `netlify/functions/auth.js` signs into
+one shared Supabase Auth user after checking a staff PIN or the admin password,
+but `website/account.html` also signs *customers* in with OAuth and email OTP —
+and those sessions carry the same `authenticated` role.
+
+So the `manuscripts_*_authenticated` policies above, like the **18 existing
+policies in `public`** that key on `authenticated` / `auth.role()`, are open to
+any customer who signs up, not only to staff. Today that is near-theoretical —
+`auth.users` holds **2** rows — but it is a latent hole, and it is why the
+manuscripts fix is described above as closing *anonymous* write rather than
+restricting writes to staff.
+
+Fixing it properly means separating staff identity from customer identity and
+revisiting all 18 policies, not just the storage ones. Not attempted here.
 
 **Recommended action:** the exposure is closed, but the tables are still dead weight — drop both once the incident data is confirmed no longer needed (see SPRINT_BACKLOG S9-12), and remove them from `ignored_tables` in `config/schema_manifest.yaml` at the same time. They are listed there so the drift check is not permanently red over two temporary tables; that listing is a deliberate exception, not an endorsement.
 

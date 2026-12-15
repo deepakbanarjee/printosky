@@ -3105,9 +3105,14 @@ function renderJobPanel() {
     // order previews BEFORE the puller downloads the file to the store PC. Fall
     // back to the store PC's local /file for local WhatsApp/walk-in jobs that
     // have no cloud URL.
-    iframe.src = (j.file_url && /^https?:\/\//i.test(j.file_url))
-      ? j.file_url
-      : `${PC}/file?job_id=${encodeURIComponent(j.job_id)}`;
+    // file_url is a storage reference, not a usable link once the bucket is
+    // private — storageUrl() trades it for a one-hour signed URL. Setting
+    // iframe.src in the .then keeps this function synchronous for callers.
+    if (j.file_url && /^https?:\/\//i.test(j.file_url)) {
+      storageUrl(j.file_url).then((u) => { iframe.src = u; });
+    } else {
+      iframe.src = `${PC}/file?job_id=${encodeURIComponent(j.job_id)}`;
+    }
     if (footer) footer.textContent = j.filename || j.job_id;
   }
 

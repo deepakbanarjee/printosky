@@ -130,6 +130,24 @@ function showApp(){
   loadQueue(); setInterval(loadQueue,30000);
 }
 
+// Signed storage URL. A local copy rather than admin-shared.js: that file
+// defines its own sbFetch(table, params) with a different signature from this
+// page's sbFetch(params), and two declarations in one global scope is a trap.
+// This page signs in with the admin password and keeps no staff PIN, so the
+// Supabase session JWT is what authenticates the request.
+async function storageUrl(ref){
+  if(!ref)return"";
+  try{
+    const headers={};
+    const jwt=sessionStorage.getItem("supabase_jwt");
+    if(jwt&&jwt!=="undefined"&&jwt!=="null")headers["Authorization"]=`Bearer ${jwt}`;
+    const r=await fetch(`https://printosky.vercel.app/admin/storage/sign?ref=${encodeURIComponent(ref)}`,{headers});
+    if(!r.ok){console.warn("storageUrl: sign failed",r.status);return ref}
+    const d=await r.json();
+    return d.url||ref;
+  }catch(e){console.warn("storageUrl: sign error",e);return ref}
+}
+
 async function sbFetch(params){
   const jwt=sessionStorage.getItem("supabase_jwt")||SUPABASE_KEY;
   const r=await fetch(`${SUPABASE_URL}/rest/v1/jobs?${params}`,
@@ -209,8 +227,10 @@ async function preview(jobId){
   document.getElementById("mTitle").textContent=j.filename||"Preview";
   const body=document.getElementById("mBody"); body.innerHTML="Loading…";
   document.getElementById("modal").style.display="flex";
-  const url=j.file_url;
-  if(/\.(png|jpe?g|gif|webp)(\?|$)/i.test(url)){
+  // file_url is a storage reference; sign it so the preview survives the
+  // bucket going private. Falls back to the stored URL if signing fails.
+  const url=await storageUrl(j.file_url);
+  if(/\.(png|jpe?g|gif|webp)(\?|$)/i.test(j.file_url)){
     body.innerHTML=`<img src="${esc(url)}" alt="preview">`;return;
   }
   try{

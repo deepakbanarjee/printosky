@@ -38,16 +38,26 @@ def test_log_message_media_url_defaults_none(mock_client):
     assert inserted.get("media_url") is None
 
 
-def test_get_media_url_calls_public_url(mock_client):
-    """get_media_url must delegate to Supabase get_public_url."""
-    from db_cloud import get_media_url
+def test_get_media_url_signs_instead_of_building_a_public_url(mock_client):
+    """get_media_url must mint a signed URL, not a permanent public one.
+
+    It used to return `get_public_url(path)`, which only works while
+    incoming-files is a public bucket — and a WhatsApp media name like
+    `WA_2026-04-30_photo.jpg` is guessable, so a public URL for it was
+    effectively an open door.
+    """
+    from db_cloud import SIGNED_URL_TTL, get_media_url
     storage = mock_client.storage.from_.return_value
-    storage.get_public_url.return_value = "https://supabase.co/.../photo.jpg"
+    storage.create_signed_url.return_value = {
+        "signedURL": "https://supabase.co/storage/v1/object/sign/photo.jpg?token=t"
+    }
 
     result = get_media_url("WA_2026-04-30_photo.jpg")
 
-    storage.get_public_url.assert_called_once_with("WA_2026-04-30_photo.jpg")
-    assert result == "https://supabase.co/.../photo.jpg"
+    storage.create_signed_url.assert_called_once_with(
+        "WA_2026-04-30_photo.jpg", SIGNED_URL_TTL)
+    storage.get_public_url.assert_not_called()
+    assert result.startswith("https://supabase.co/storage/v1/object/sign/")
 
 
 def test_upsert_contact_with_name(mock_client):
