@@ -1385,9 +1385,13 @@
 
       // Free direct download — v2 Beta has no payment integration.
       const SUPABASE_PUBLIC = 'https://mlhuwlnwwwxdnqafelko.supabase.co/storage/v1/object/public/incoming-files';
-      // v4 already gave us the full URL in _v4_download_url; fall back to
-      // the constructed path for v2/v3 compatibility.
+      // v4 gives the full URL in _v4_download_url, v2/v3 now return it as
+      // download_url. Both are signed and short-lived, so they keep working
+      // once incoming-files stops being a public bucket. The constructed
+      // /object/public/ path stays only as a fallback for a response from an
+      // API build that predates download_url.
       const downloadUrl = data._v4_download_url
+        || data.download_url
         || `${SUPABASE_PUBLIC}/project-builder/${isV4 ? 'previews-v4' : (isV3 ? 'previews-v3' : 'previews-v2')}/${data.file_token}.docx`;
       // Smart filename: server tells us the nice name (e.g. Water_Tank_Cleaner_v5_formatted.docx)
       const downloadName = (data.download_filename || `Printosky_${(data.file_token||'').slice(0,8)}.docx`)

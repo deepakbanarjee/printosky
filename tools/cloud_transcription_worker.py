@@ -63,23 +63,13 @@ else:
 cfg = get_store_config()
 
 def download_pdf_from_storage(filename):
-    """Download PDF from storage, supporting unicode/special characters in URLs."""
-    import urllib.parse
-    import httpx
-    
-    encoded_filename = urllib.parse.quote(filename)
-    public_url = f"{url}/storage/v1/object/public/manuscripts/{encoded_filename}"
-    
-    try:
-        with httpx.Client(http2=True) as client_http:
-            resp = client_http.get(public_url)
-            if resp.status_code == 200:
-                return resp.content
-            else:
-                log.warning(f"Public URL download returned status {resp.status_code}, falling back to supabase client")
-    except Exception as e:
-        log.warning(f"Public URL download failed: {e}, falling back to supabase client")
-        
+    """Download PDF from storage, supporting unicode/special characters in names.
+
+    Goes through the authenticated Supabase client rather than the bucket's
+    public URL. This used to try `/object/public/manuscripts/<name>` first and
+    fall back to the client on any non-200; the fallback was doing the real
+    work, and the public attempt stops working once the bucket is private.
+    """
     return sb.storage.from_("manuscripts").download(filename)
 MY_STORE_ID = cfg.store_id
 

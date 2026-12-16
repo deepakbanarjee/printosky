@@ -364,11 +364,31 @@ def _check_realtime_delivery(pulled: list[str], woken_by_realtime: bool, store_i
     )
 
 
+def _sign(url: str) -> str:
+    """Turn a stored storage reference into a short-lived signed URL.
+
+    `jobs.file_url` holds a permanent `/object/public/incoming-files/<key>` URL
+    for every row written before the buckets were made private. Signing here,
+    at download time, means no backfill of those rows and no window where a
+    stored URL has expired before the job is printed.
+
+    Falls back to the stored URL if db_cloud is unavailable or signing fails —
+    db_cloud.signed_url() alerts in that case. That fallback is what makes this
+    change safe to pull onto a store PC *before* the buckets are flipped.
+    """
+    try:
+        import db_cloud
+        return db_cloud.signed_url(url)
+    except Exception as exc:
+        logger.warning("store_puller: could not sign %s (%s) — using stored URL", url, exc)
+        return url
+
+
 def download_url(url: str, dest_path: str) -> int:
     """Download ``url`` to ``dest_path``. Returns bytes written."""
     import requests
 
-    resp = requests.get(url, timeout=60)
+    resp = requests.get(_sign(url), timeout=60)
     resp.raise_for_status()
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
     with open(dest_path, "wb") as fh:

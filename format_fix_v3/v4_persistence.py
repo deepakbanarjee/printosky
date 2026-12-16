@@ -119,8 +119,8 @@ def download_source(storage_path: str) -> bytes:
 
 
 def upload_result_docx(job_id: str, docx_bytes: bytes) -> str:
-    """Upload result DOCX to previews-v4/<job_id>.docx, return public URL."""
-    from db_cloud import _client, INCOMING_BUCKET
+    """Upload result DOCX to previews-v4/<job_id>.docx, return a signed URL."""
+    from db_cloud import _client, INCOMING_BUCKET, signed_url
     mime_docx = ("application/vnd.openxmlformats-officedocument."
                  "wordprocessingml.document")
     storage_dst = f"project-builder/previews-v4/{job_id}.docx"
@@ -129,7 +129,7 @@ def upload_result_docx(job_id: str, docx_bytes: bytes) -> str:
         file=docx_bytes,
         file_options={"content-type": mime_docx, "upsert": "true"},
     )
-    return _client().storage.from_(INCOMING_BUCKET).get_public_url(storage_dst)
+    return signed_url(storage_dst)
 
 
 def insert_telemetry_rows(rows: list[dict]) -> None:

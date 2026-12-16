@@ -598,13 +598,15 @@ def _handle_pb_format_preview_v2(h, body: bytes) -> None:
     try:
         # Direct storage call (not via db_cloud.upload_file) so the full
         # exception repr bubbles up — db_cloud swallows it as "".
-        from db_cloud import _client, INCOMING_BUCKET
+        from db_cloud import _client, INCOMING_BUCKET, signed_url
         _client().storage.from_(INCOMING_BUCKET).upload(
             path=storage_path,
             file=docx_bytes,
             file_options={"content-type": mime_docx, "upsert": "true"},
         )
-        url = _client().storage.from_(INCOMING_BUCKET).get_public_url(storage_path)
+        # Signed, not public: the preview token used to be enough to download
+        # this anonymously (pb_api_calls_by_job leaked those tokens).
+        url = signed_url(storage_path)
     except Exception as exc:
         logger.error("format-preview-v2 upload error type=%s msg=%r path=%s",
                      type(exc).__name__, str(exc), storage_path)
@@ -633,12 +635,16 @@ def _handle_pb_format_preview_v2(h, body: bytes) -> None:
     }])
 
     _json_response(h, 200, {
-        "file_token": token,
-        "size_bytes": len(docx_bytes),
-        "engine":     "format_fix_v2",
-        "pages":      result.get("pages"),
-        "claims":     result.get("claims"),
-        "university": university,
+        "file_token":   token,
+        "size_bytes":   len(docx_bytes),
+        "engine":       "format_fix_v2",
+        "pages":        result.get("pages"),
+        "claims":       result.get("claims"),
+        "university":   university,
+        # The signed URL was computed and then discarded here, leaving the
+        # browser to rebuild /object/public/... from file_token. Return it, so
+        # the download survives the bucket going private.
+        "download_url": url,
     })
 
 
@@ -785,13 +791,13 @@ def _handle_pb_format_preview_v3(h, body: bytes) -> None:
     mime_docx    = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     storage_dst  = f"project-builder/previews-v3/{token}.docx"
     try:
-        from db_cloud import _client, INCOMING_BUCKET
+        from db_cloud import _client, INCOMING_BUCKET, signed_url
         _client().storage.from_(INCOMING_BUCKET).upload(
             path=storage_dst,
             file=docx_bytes,
             file_options={"content-type": mime_docx, "upsert": "true"},
         )
-        url = _client().storage.from_(INCOMING_BUCKET).get_public_url(storage_dst)
+        url = signed_url(storage_dst)
     except Exception as exc:
         logger.error("format-preview-v3 upload error type=%s msg=%r path=%s",
                      type(exc).__name__, str(exc), storage_dst)
@@ -823,6 +829,7 @@ def _handle_pb_format_preview_v3(h, body: bytes) -> None:
         "project_title":       result.get("project_title"),
         "download_filename":   download_filename,
         "university":          university,
+        "download_url":        url,
     })
 
 
@@ -876,13 +883,13 @@ def _v4_engine_inline(job_id: str, src_bytes: bytes, is_pdf: bool,
     mime_docx = ("application/vnd.openxmlformats-officedocument."
                  "wordprocessingml.document")
     storage_dst = f"project-builder/previews-v4/{job_id}.docx"
-    from db_cloud import _client, INCOMING_BUCKET
+    from db_cloud import _client, INCOMING_BUCKET, signed_url
     _client().storage.from_(INCOMING_BUCKET).upload(
         path=storage_dst,
         file=docx_bytes,
         file_options={"content-type": mime_docx, "upsert": "true"},
     )
-    url = _client().storage.from_(INCOMING_BUCKET).get_public_url(storage_dst)
+    url = signed_url(storage_dst)
 
     download_filename = _v3renderer.smart_download_filename(
         original_filename, result.get("project_title"),

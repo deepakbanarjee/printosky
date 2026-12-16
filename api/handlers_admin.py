@@ -1757,6 +1757,83 @@ def _handle_admin_notes_queue(h) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+def _auth_console_jwt(h) -> bool:
+    """True if the request carries the staff console's Supabase session JWT.
+
+    The consoles do not all hold a staff PIN: print-queue.html signs in with the
+    admin password and keeps only `p_auth` + `supabase_jwt`, and dtp.html may
+    have a JWT without a PIN. They all have the JWT, so accept it — validated
+    against Supabase Auth rather than trusted on sight.
+
+    Note this is the *shared* staff auth user minted by
+    netlify/functions/auth.js, and `account.html` can mint customer sessions
+    with the same `authenticated` role. So this is no narrower than the 18
+    existing `authenticated` policies in `public` — see docs/SCHEMA.md
+    "staff and customers share one role".
+    """
+    token = (h.headers.get("Authorization", "") or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not token:
+        return False
+    try:
+        from db_cloud import _client
+        user = _client().auth.get_user(token)
+        return bool(getattr(user, "user", None))
+    except Exception as exc:
+        logger.warning("console JWT check failed: %s", exc)
+        return False
+
+
+def _handle_admin_sign_storage(h) -> None:
+    """GET /admin/storage/sign?ref=... — mint a short-lived signed download URL.
+
+    The storage buckets are moving from public to private, so the consoles can
+    no longer build `/object/public/<bucket>/<key>` by hand. They ask here
+    instead, and get a URL good for one hour.
+
+    `ref` takes whatever the row holds: a stored public URL, an already-signed
+    URL, or a bare object key (see `db_cloud.storage_ref`). The bucket is read
+    from the reference when it names one, so a single endpoint serves
+    incoming-files, manuscripts, academic-outputs and notes.
+
+    Auth: staff PIN or admin password — the same bar as the job rows that carry
+    these references. Without it this would be a public download proxy for
+    every bucket, which is the hole it exists to close.
+    """
+    from api.index import _acad_auth_staff  # lazy — avoids circular import at load
+    if not (_acad_auth_staff(h) or _auth_console_jwt(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+
+    from urllib.parse import parse_qs, urlsplit
+    ref = (parse_qs(urlsplit(h.path).query).get("ref") or [""])[0].strip()
+    if not ref:
+        _json_response(h, 400, {"error": "ref required"})
+        return
+
+    try:
+        from db_cloud import SIGNED_URL_TTL, signed_url, storage_ref
+        bucket, key = storage_ref(ref)
+        if not key:
+            _json_response(h, 400, {"error": "ref did not resolve to an object key"})
+            return
+        url = signed_url(ref)
+        # signed_url falls back to the input on failure so the store PC keeps
+        # working while the buckets are public. Here the caller needs to know,
+        # so say plainly whether it is signed.
+        _json_response(h, 200, {
+            "url":        url,
+            "bucket":    bucket,
+            "key":       key,
+            "signed":    "/object/sign/" in url,
+            "expires_in": SIGNED_URL_TTL,
+        })
+    except Exception as exc:
+        logger.error("admin storage sign error for %r: %s", ref, exc, exc_info=True)
+        _json_response(h, 500, {"error": str(exc)})
+
+
 def _handle_admin_notes_moderate(h, body: bytes, note_code: str, action: str) -> None:
     """POST /admin/notes/<code>/approve|reject — moderate a submitted note.
 

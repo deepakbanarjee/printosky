@@ -1172,7 +1172,12 @@
 
       // Free direct download — v2 Beta has no payment integration.
       const SUPABASE_PUBLIC = 'https://mlhuwlnwwwxdnqafelko.supabase.co/storage/v1/object/public/incoming-files';
-      const downloadUrl = `${SUPABASE_PUBLIC}/project-builder/previews-v2/${data.file_token}.docx`;
+      // Prefer the server-provided URL: it is signed and short-lived, so it
+      // keeps working once incoming-files stops being a public bucket. The
+      // constructed /object/public/ path stays only as a fallback for a
+      // response from an API build that predates download_url.
+      const downloadUrl = data.download_url
+        || `${SUPABASE_PUBLIC}/project-builder/previews-v2/${data.file_token}.docx`;
       html += `<p style="margin-top:.5rem">` +
               `<a href="${downloadUrl}" target="_blank" rel="noopener" ` +
               `style="display:inline-block;background:#16a34a;color:white;padding:.7rem 1.3rem;border-radius:6px;text-decoration:none;font-weight:600;font-size:.95rem">` +

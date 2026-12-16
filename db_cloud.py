@@ -451,6 +451,109 @@ def upload_file(filename: str, content: bytes, mime_type: str) -> str:
         return ""
 
 
+# ── signed URLs ───────────────────────────────────────────────────────────────
+#
+# The buckets are moving from public to private. Rows written over the last
+# months hold a permanent `/object/public/<bucket>/<key>` URL, so readers cannot
+# simply be pointed at a new column: they have to turn whatever a row happens to
+# carry into a bucket + object key, then mint a short-lived signed URL for it.
+# `storage_ref()` does the parsing, `signed_url()` does the minting.
+#
+# Deliberately fail-soft while the buckets are still public: if signing fails,
+# alert through ops_watchdog and hand back the original reference. That way this
+# code can be deployed to the store PCs *before* the buckets are flipped without
+# any risk to printing — and once they are flipped, a signing failure is loud
+# and the download fails cleanly instead of printing the wrong thing.
+
+SIGNED_URL_TTL = 3600          # 1 hour; a download starts within seconds of minting
+_KNOWN_BUCKETS = ("incoming-files", "manuscripts", "academic-outputs", "notes")
+
+
+def storage_ref(url_or_path: str, bucket: str = INCOMING_BUCKET) -> tuple[str, str]:
+    """Reduce a stored storage reference to ``(bucket, object_key)``.
+
+    Accepts every form the database actually holds:
+
+    * ``https://<ref>.supabase.co/storage/v1/object/public/incoming-files/a/b.pdf``
+    * the same with a trailing ``?`` (roughly a third of `jobs.file_url` rows)
+      or percent-encoded spaces
+    * an already-signed ``/object/sign/<bucket>/<key>?token=...`` URL
+    * a bare object key such as ``project-builder/orders/X.docx``
+
+    ``bucket`` is the fallback for a bare key; a bucket named in the URL wins.
+    Mirrors ``tools/storage_cleanup.py:object_key()``, which learned the hard way
+    that comparing raw URL strings reports live files as unreferenced.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    ref = (url_or_path or "").strip()
+    if not ref:
+        return bucket, ""
+
+    if "://" in ref:
+        path = urlsplit(ref).path
+        for marker in ("/storage/v1/object/public/", "/storage/v1/object/sign/",
+                       "/storage/v1/object/"):
+            idx = path.find(marker)
+            if idx == -1:
+                continue
+            rest = path[idx + len(marker):]
+            head, _, tail = rest.partition("/")
+            if head in _KNOWN_BUCKETS and tail:
+                return head, unquote(tail).strip().lstrip("/")
+            return bucket, unquote(rest).strip().lstrip("/")
+        return bucket, unquote(path).strip().lstrip("/")
+
+    key = ref.split("?", 1)[0]
+    head, _, tail = key.partition("/")
+    if head in _KNOWN_BUCKETS and tail:
+        return head, unquote(tail).strip().lstrip("/")
+    return bucket, unquote(key).strip().lstrip("/")
+
+
+def signed_url(url_or_path: str, bucket: str = INCOMING_BUCKET,
+               ttl: int = SIGNED_URL_TTL) -> str:
+    """Short-lived signed download URL for a stored object.
+
+    Takes a bare object key or any stored public/signed URL (see
+    ``storage_ref``). On failure it alerts and returns ``url_or_path``
+    unchanged, so a caller on a still-public bucket keeps working — see the
+    note above this function.
+    """
+    target_bucket, key = storage_ref(url_or_path, bucket)
+    if not key:
+        return url_or_path or ""
+    try:
+        result = _client().storage.from_(target_bucket).create_signed_url(key, ttl)
+        url = ""
+        if isinstance(result, dict):
+            url = result.get("signedURL") or result.get("signed_url") or ""
+        if not url:
+            raise RuntimeError(f"no signedURL in response: {result!r}")
+        _report_storage("storage.sign", True, "")
+        return url
+    except Exception as exc:
+        logger.error("signed_url error for %s/%s: %s", target_bucket, key, exc)
+        _report_storage(
+            "storage.sign", False,
+            f"could not sign {target_bucket}/{key} — {exc}. "
+            "Falling back to the stored URL; that only works while the bucket "
+            "is public, so downloads break once it is flipped."
+        )
+        return url_or_path or ""
+
+
+def _report_storage(check: str, ok: bool, detail: str) -> None:
+    """Alert through ops_watchdog, without making db_cloud depend on it."""
+    try:
+        from ops_watchdog import report
+        report(check, ok, detail)
+    except Exception:
+        # ops_watchdog is unavailable on Vercel (no sqlite state dir). The
+        # logger.error above is still emitted, so this is not a silent failure.
+        logger.warning("ops_watchdog unavailable for %s (ok=%s): %s", check, ok, detail)
+
+
 # ── conversation_log ──────────────────────────────────────────────────────────
 
 def log_message(phone: str, direction: str, body: str,
@@ -1310,12 +1413,13 @@ def is_new_contact(phone: str) -> bool:
 # ── WhatsApp contacts ─────────────────────────────────────────────────────────
 
 def get_media_url(path: str) -> str:
-    """Return the public URL for a file stored in Supabase Storage.
+    """Return a short-lived signed download URL for a stored file.
 
-    The incoming-files bucket is public, so this constructs a stable URL.
-    If the bucket ever goes private, change this to create_signed_url().
+    Was a permanent public URL; now signed, so it keeps working once the
+    buckets are private. Accepts a bare object key or an already-stored
+    public URL — see ``storage_ref``.
     """
-    return _client().storage.from_(INCOMING_BUCKET).get_public_url(path)
+    return signed_url(path)
 
 
 # ── Project Builder orders ────────────────────────────────────────────────────
@@ -1328,7 +1432,10 @@ def upload_pb_doc(order_id: str, docx_bytes: bytes) -> str:
     """Upload a generated project builder DOCX to Supabase Storage.
 
     Stored under incoming-files/project-builder/orders/{order_id}.docx.
-    The incoming-files bucket is public so the returned URL is permanent.
+    Returns a signed URL for immediate delivery to the customer. The durable
+    reference is the path, which callers persist separately (``storage_path``
+    on ``project_builder_orders``); re-sign it with ``signed_url`` when the
+    link is handed out again.
     """
     path = f"{PB_ORDERS_PREFIX}/{order_id}.docx"
     try:
@@ -1337,7 +1444,7 @@ def upload_pb_doc(order_id: str, docx_bytes: bytes) -> str:
             file=docx_bytes,
             file_options={"content-type": _DOCX_MIME, "upsert": "true"},
         )
-        return _client().storage.from_(INCOMING_BUCKET).get_public_url(path)
+        return signed_url(path)
     except Exception as e:
         logger.error(f"upload_pb_doc error for {order_id}: {e}")
         return ""
@@ -1541,13 +1648,17 @@ def deliver_operator_job(queue_id: str, docx_bytes: bytes) -> tuple[bool, str]:
             file=docx_bytes,
             file_options={"content-type": _DOCX_MIME, "upsert": "true"},
         )
-        url = _client().storage.from_(INCOMING_BUCKET).get_public_url(path)
+        # `delivered_download_url` keeps the durable public-form reference so
+        # it can be re-signed later (`delivered_docx_path` holds the key too);
+        # the caller gets a signed link for immediate WhatsApp delivery.
+        reference = _client().storage.from_(INCOMING_BUCKET).get_public_url(path)
+        url = signed_url(path)
 
         _client().table("pb_operator_queue").update({
             "status":                 "delivered",
             "delivered_at":           datetime.now(timezone.utc).isoformat(),
             "delivered_docx_path":    path,
-            "delivered_download_url": url,
+            "delivered_download_url": reference,
         }).eq("id", queue_id).execute()
         return True, url
     except Exception as e:

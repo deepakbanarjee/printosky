@@ -831,8 +831,10 @@ async function trView(filename) {
   trUpdatePageIndicator();
   
   try {
-    const jwt = sessionStorage.getItem("supabase_jwt") || SUPABASE_KEY;
-    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/public/manuscripts/${encodeURIComponent(filename)}`);
+    // storageUrl() (admin-shared.js) trades the object name for a signed URL,
+    // so this keeps working once `manuscripts` stops being a public bucket.
+    // The jwt read here was dead — the fetch below never sent it.
+    const res = await fetch(await storageUrl(`manuscripts/${filename}`));
     if (!res.ok) throw new Error("Failed to load PDF file from Storage");
     const blob = await res.blob();
     const pdfData = new Uint8Array(await blob.arrayBuffer());
@@ -1097,10 +1099,12 @@ function trNextPage() {
   }
 }
 
-function trOpenPDFInNewTab() {
+async function trOpenPDFInNewTab() {
   if (!trActiveFile) return;
-  const url = `${SUPABASE_URL}/storage/v1/object/public/manuscripts/${encodeURIComponent(trActiveFile)}`;
-  window.open(url, "_blank");
+  // Opened via a signed URL — see storageUrl() in admin-shared.js. Opening the
+  // tab after the await costs a popup-blocker prompt in some browsers; that is
+  // the trade for not needing a public bucket.
+  window.open(await storageUrl(`manuscripts/${trActiveFile}`), "_blank");
 }
 
 // Record what the human changed, page by page, so the model's mistakes stop

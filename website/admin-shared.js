@@ -32,6 +32,48 @@ async function sbFetch(table, params = "") {
   return r.json();
 }
 
+// ── Signed storage URLs (shared) ────────────────────────────────────────────
+//
+// The storage buckets are moving from public to private, so a page can no
+// longer build `${SUPABASE_URL}/storage/v1/object/public/<bucket>/<key>` by
+// hand. Ask the API for a one-hour signed URL instead.
+//
+// `ref` is whatever the row holds — a stored public URL, an already-signed
+// URL, or a bare object key. Signing cannot be done straight from the browser
+// for every bucket: `incoming-files` has no SELECT policy at all, so only the
+// service key (which lives on Vercel) can sign for it.
+//
+// Returns `ref` unchanged if signing fails, so a page keeps working while the
+// buckets are still public. Once they are private a failure surfaces as a
+// broken preview rather than a silent blank, and the API logs the reason.
+const STORAGE_SIGN_API = "https://printosky.vercel.app";
+
+async function storageUrl(ref) {
+  if (!ref) return "";
+  try {
+    // Send both: not every console keeps a staff PIN (print-queue signs in
+    // with the admin password), but they all hold the Supabase session JWT.
+    const headers = { "X-Staff-Pin": sessionStorage.getItem("staff_pin") || "" };
+    const jwt = sessionStorage.getItem("supabase_jwt");
+    if (jwt && jwt !== "undefined" && jwt !== "null") {
+      headers["Authorization"] = `Bearer ${jwt}`;
+    }
+    const r = await fetch(
+      `${STORAGE_SIGN_API}/admin/storage/sign?ref=${encodeURIComponent(ref)}`,
+      { headers },
+    );
+    if (!r.ok) {
+      console.warn("storageUrl: sign failed", r.status, ref);
+      return ref;
+    }
+    const d = await r.json();
+    return d.url || ref;
+  } catch (e) {
+    console.warn("storageUrl: sign error", e, ref);
+    return ref;
+  }
+}
+
 // ── Lightweight non-blocking toast (shared) ─────────────────────────────────
 // Types: "ok" (green), "error" (red), else neutral. There is no toast markup
 // in either page, so the container is created lazily on first use.
