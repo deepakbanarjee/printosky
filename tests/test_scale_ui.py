@@ -290,7 +290,7 @@ class TestTheCustomerControl:
         Folded in, it must not carry that flag onto the page customers land on."""
         page = self.order_v2()
         assert "noindex" not in page
-        assert 'canonical" href="https://printosky.com/order-v2.html"' in page
+        assert 'canonical" href="https://printosky.com/order-v2"' in page
 
     def test_every_id_it_touches_exists(self):
         page, js = self.order_v2(), self.order_ui()

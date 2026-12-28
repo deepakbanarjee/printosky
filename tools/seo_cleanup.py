@@ -50,7 +50,7 @@ def apply_canonical(name: str) -> str:
     text = f.read_text(encoding="utf-8")
     if re.search(r'rel="canonical"', text, re.IGNORECASE):
         return f"  skip (already has canonical): {name}.html"
-    tag = f'<link rel="canonical" href="{BASE}/{name}.html">'
+    tag = f'<link rel="canonical" href="{BASE}/{name}">'
     new = insert_after_title(text, tag)
     if new is None:
         return f"  ERROR no </title>: {name}.html"
@@ -74,15 +74,21 @@ def apply_noindex(name: str) -> str:
 # (loc, lastmod, changefreq, priority) for the public sitemap.
 SITEMAP = [
     ("/",                     "2026-06-14", "weekly",  "1.0"),
-    ("/services.html",        "2026-06-14", "monthly", "0.9"),
-    ("/order-v2.html",        "2026-06-16", "monthly", "0.9"),
-    ("/books.html",           "2026-06-16", "monthly", "0.8"),
-    ("/about.html",           "2026-06-14", "yearly",  "0.7"),
-    ("/contact.html",         "2026-06-14", "yearly",  "0.7"),
-    ("/academic.html",        "2026-06-16", "monthly", "0.6"),
+    ("/services",        "2026-06-14", "monthly", "0.9"),
+    ("/order-v2",        "2026-06-16", "monthly", "0.9"),
+    ("/pricing",               "2026-09-17", "monthly", "0.9"),
+    ("/same-day-printing",     "2026-09-17", "monthly", "0.8"),
+    ("/divya",                 "2026-09-17", "monthly", "0.8"),
+    ("/bulk-printing",         "2026-09-17", "monthly", "0.7"),
+    ("/faq",                   "2026-09-17", "monthly", "0.7"),
+    ("/online-vs-local-printing", "2026-09-17", "monthly", "0.6"),
+    ("/books",           "2026-06-16", "monthly", "0.8"),
+    ("/about",           "2026-06-14", "yearly",  "0.7"),
+    ("/contact",         "2026-06-14", "yearly",  "0.7"),
+    ("/academic",        "2026-06-16", "monthly", "0.6"),
     # cv-builder.html omitted from sitemap: operator-only during private testing.
-    ("/project-builder.html", "2026-06-16", "monthly", "0.6"),
-    ("/account.html",         "2026-06-16", "monthly", "0.5"),
+    ("/project-builder", "2026-06-16", "monthly", "0.6"),
+    ("/account",         "2026-06-16", "monthly", "0.5"),
 ]
 
 
