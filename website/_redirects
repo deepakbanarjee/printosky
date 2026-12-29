@@ -16,3 +16,5 @@
 /admin/operator-mode/*    /operator-mode.html?id=:splat    200
 /order-v3            /order-v2.html            301
 /order-v3.html       /order-v2.html            301
+/divya            /books   301!
+/divya.html       /books   301!

@@ -78,7 +78,6 @@ SITEMAP = [
     ("/order-v2",        "2026-06-16", "monthly", "0.9"),
     ("/pricing",               "2026-09-17", "monthly", "0.9"),
     ("/same-day-printing",     "2026-09-17", "monthly", "0.8"),
-    ("/divya",                 "2026-09-17", "monthly", "0.8"),
     ("/bulk-printing",         "2026-09-17", "monthly", "0.7"),
     ("/faq",                   "2026-09-17", "monthly", "0.7"),
     ("/online-vs-local-printing", "2026-09-17", "monthly", "0.6"),
