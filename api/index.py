@@ -2444,6 +2444,12 @@ def _build_transcript_docx_bytes(content_text: str) -> bytes:
     return stream.getvalue()
 
 def _handle_transcripts_export_docx(h, parsed_path: str) -> None:
+    # Same bar as /admin/storage/sign: staff PIN, admin password or console session.
+    from api.handlers_admin import _auth_console_jwt
+    if not (_acad_auth_staff(h) or _auth_console_jwt(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+
     qs = parse_qs(urlparse(parsed_path).query)
     filename = (qs.get("filename", [""])[0]).strip()
     if not filename:

@@ -1215,10 +1215,33 @@ async function trSaveTranscript() {
   }
 }
 
-function trExportWord(filename) {
+async function trExportWord(filename) {
   if (!filename) return;
-  // The .docx is built by the cloud backend, not by the static site or the store PC.
-  window.open(`https://printosky.vercel.app/api/transcripts/export-docx?filename=${encodeURIComponent(filename)}`, "_blank");
+  // The .docx is built by the cloud backend, which requires a staff login.
+  // A plain window.open cannot send one, so fetch the file and save it.
+  await ensureAuth();
+  const headers = { "X-Staff-Pin": sessionStorage.getItem("staff_pin") || localStorage.getItem("storeToken") || "" };
+  const jwt = sessionStorage.getItem("supabase_jwt");
+  if (jwt && jwt !== "undefined" && jwt !== "null") headers["Authorization"] = `Bearer ${jwt}`;
+  try {
+    const r = await fetch(`https://printosky.vercel.app/api/transcripts/export-docx?filename=${encodeURIComponent(filename)}`, { headers });
+    if (r.status === 403) {
+      sessionStorage.removeItem("supabase_jwt");
+      alert("Word export needs a staff login. Click ⚙ Setup, enter your staff PIN, then try again.");
+      return;
+    }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+    const url = URL.createObjectURL(await r.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename.replace(/\.[^.]+$/, "") + "_transcript.docx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    alert("Word export failed: " + e.message);
+  }
 }
 
 function trEditBalance() {
