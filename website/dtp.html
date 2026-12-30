@@ -1217,11 +1217,8 @@ async function trSaveTranscript() {
 
 function trExportWord(filename) {
   if (!filename) return;
-  const storePcUrl = (localStorage.getItem("storePcUrl") || "").replace(/\/$/, "");
-  const targetUrl = storePcUrl 
-    ? `${storePcUrl}/api/transcripts/export-docx?filename=${encodeURIComponent(filename)}`
-    : `/api/transcripts/export-docx?filename=${encodeURIComponent(filename)}`;
-  window.open(targetUrl, "_blank");
+  // The .docx is built by the cloud backend, not by the static site or the store PC.
+  window.open(`https://printosky.vercel.app/api/transcripts/export-docx?filename=${encodeURIComponent(filename)}`, "_blank");
 }
 
 function trEditBalance() {
