@@ -29,7 +29,7 @@ def paused(monkeypatch):
 
 @pytest.fixture
 def selling(monkeypatch):
-    monkeypatch.delenv("BOOKS_SALE_PAUSED", raising=False)
+    monkeypatch.setenv("BOOKS_SALE_PAUSED", "0")
 
 
 class TestFlag:
@@ -43,9 +43,10 @@ class TestFlag:
         monkeypatch.setenv("BOOKS_SALE_PAUSED", value)
         assert book_bot.books_paused() is False
 
-    def test_unset_keeps_selling(self, selling):
-        """A forgotten variable must never quietly stop the shop selling."""
-        assert book_bot.books_paused() is False
+    def test_unset_is_paused(self, monkeypatch):
+        """WhatsApp book buying is on hold until someone switches it back on."""
+        monkeypatch.delenv("BOOKS_SALE_PAUSED", raising=False)
+        assert book_bot.books_paused() is True
 
 
 class TestCatalogGate:

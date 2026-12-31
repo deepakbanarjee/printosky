@@ -182,3 +182,9 @@ def mis_password() -> str:
     pw = os.environ.get("PRINTOSKY_MIS_PASSWORD", "")
     assert pw, "PRINTOSKY_MIS_PASSWORD not set in .env"
     return pw
+
+
+@pytest.fixture(autouse=True)
+def _whatsapp_book_sales_on(monkeypatch):
+    """The order-flow tests exercise selling; production defaults to paused."""
+    monkeypatch.setenv("BOOKS_SALE_PAUSED", "0")

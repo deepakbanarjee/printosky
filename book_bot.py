@@ -560,13 +560,13 @@ BOOKS_PAUSED_REPLY = (
 
 
 def books_paused() -> bool:
-    """True when BOOKS_SALE_PAUSED is set (Vercel env).
+    """True unless BOOKS_SALE_PAUSED is set to an off value (Vercel env).
 
-    Default is sales ON, so a forgotten variable can never silently stop the
-    shop selling -- the failure mode of a wrong default should be noisy, not a
-    quiet loss of revenue.
+    Default is PAUSED since 31 Dec 2026: WhatsApp book buying is on hold and
+    orders are to go through the web form. Set BOOKS_SALE_PAUSED=0 to sell on
+    WhatsApp again.
     """
-    return os.environ.get("BOOKS_SALE_PAUSED", "").strip().lower() in (
+    return os.environ.get("BOOKS_SALE_PAUSED", "1").strip().lower() in (
         "1", "true", "yes", "on")
 
 
