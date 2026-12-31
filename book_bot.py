@@ -2122,7 +2122,7 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
         # Pre-booking: the balance is due at purchase, so don't ask for it now.
         if cust:
             _send_text(cust,
-                       f"⚠️ We couldn't verify your payment for *{code}*. Please call 94957 06405."
+                       f"⚠️ We couldn't verify your payment for *{code}*. Please call 94469 03907."
                        if rejected else
                        f"✅ Booking received: ₹{paid:.0f} for *{code}*. "
                        f"Balance ₹{balance:.0f} is payable at purchase.")

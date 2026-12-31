@@ -99,7 +99,7 @@ def _handle_web_book_order(h, body: bytes) -> None:
         _json_response(h, 429, {"error": "Too many orders from here. Please try again later."})
         return
 
-    failed = {"error": "We could not save your order. Please call 94957 06405 with your UPI transaction ID."}
+    failed = {"error": "We could not save your order. Please call 94469 03907 with your UPI transaction ID."}
     existing = db_cloud.find_book_order_by_payment_ref(order["payment_ref"])
     if existing:
         _json_response(h, 409, {"error": f"This payment is already on order {existing}."})
