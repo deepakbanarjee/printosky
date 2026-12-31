@@ -41,6 +41,7 @@ def validate(data: dict) -> tuple[dict, str]:
     address = str(data.get("address") or "").strip()[:400]
     pincode = str(data.get("pincode") or "").strip()
     ref = re.sub(r"\s", "", str(data.get("payment_ref") or ""))
+    ship_by = data.get("ship_by")
     try:
         copies = int(data.get("copies"))
     except (TypeError, ValueError):
@@ -57,18 +58,20 @@ def validate(data: dict) -> tuple[dict, str]:
         return {}, f"Copies must be between 1 and {MAX_COPIES}."
     if not re.fullmatch(r"[A-Za-z0-9]{8,35}", ref):
         return {}, "Please enter the UPI transaction ID from your payment."
-    return {"name": name, "phone": phone, "address": f"{address}, PIN {pincode}",
+    if ship_by not in ("courier", "india_post"):
+        return {}, "Please choose India Post or courier."
+    return {"ship_by": ship_by, "name": name, "phone": phone, "address": f"{address}, PIN {pincode}",
             "copies": copies, "payment_ref": ref.upper()}, ""
 
 
-def _alert_staff(code: str, order: dict, total: float) -> None:
+def _alert_staff(code: str, order: dict, booking: int) -> None:
     try:
         from book_bot import VERIFIER_PHONE
         from whatsapp_notify import send_ops_alert
         sent = send_ops_alert(
             VERIFIER_PHONE,
-            f"New web book order {code}: {order['name']}, {order['copies']} copy, "
-            f"Rs {total:.0f}, UPI ref {order['payment_ref']}. Check the payment in admin.",
+            f"New pre-booking {code}: {order['name']}, {order['copies']} copy, "
+            f"by {order['ship_by'].replace('_', ' ')}, Rs {booking}, UPI ref {order['payment_ref']}. Check the payment in admin.",
             datetime.now(_IST).strftime("%d %b, %I:%M %p IST"))
         if not sent:
             logger.error("web book order %s: staff alert not sent", code)
@@ -102,6 +105,9 @@ def _handle_web_book_order(h, body: bytes) -> None:
         _json_response(h, 409, {"error": f"This payment is already on order {existing}."})
         return
     items = {ITEM: order["copies"]}
+    if order["ship_by"] == "india_post":
+        items[bc.INDIA_POST_KEY] = 1
+    booking = bc.PREBOOK_AMOUNT * order["copies"]
     terms = bc.divya_order_terms(order["phone"], items)
     code = f"XTR-{datetime.now(_IST):%Y%m%d}-{os.urandom(4).hex().upper()}"
     wa_phone = "91" + order["phone"]
@@ -114,5 +120,10 @@ def _handle_web_book_order(h, body: bytes) -> None:
         logger.error("web book order %s not saved (ref %s)", code, order["payment_ref"])
         _json_response(h, 500, failed)
         return
-    _alert_staff(code, order, terms["grand_total"])
-    _json_response(h, 200, {"ok": True, "order_code": code, "grand_total": terms["grand_total"]})
+    # The pending ledger row puts it under "Payments to verify" in admin.
+    if not db_cloud.add_book_payment(code, None):
+        logger.error("web book order %s: no payment row (ref %s)", code, order["payment_ref"])
+        _json_response(h, 500, failed)
+        return
+    _alert_staff(code, order, booking)
+    _json_response(h, 200, {"ok": True, "order_code": code, "booking": booking})

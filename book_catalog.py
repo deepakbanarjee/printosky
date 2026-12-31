@@ -26,11 +26,19 @@ BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
 # pricing and the WhatsApp menu); Aksharathelicham is sold through the web form.
 ITEM_KEYS: list[str] = ["aksharathelicham", *BOOK_KEYS]
 
+# Sent by India Post instead of courier: a flag kept in an order's items (so no
+# schema change) that adds a premium to the courier charge. It is not a book.
+INDIA_POST_KEY = "india_post"
+INDIA_POST_PREMIUM = 15
+
+# Pre-publication: paid per copy to book, the rest at purchase.
+PREBOOK_AMOUNT = 100
+
 # Price for a complete set of all three (one of each). Honours the poster offer.
 SET_PRICE = 549
 
 # Book weights in grams (used for courier calculation).
-_WEIGHT_G: dict[str, int] = {"aksharathelicham": 500, "malayalam": 500, "hindi": 250, "english": 500}
+_WEIGHT_G: dict[str, int] = {"aksharathelicham": 450, "malayalam": 500, "hindi": 250, "english": 500}
 
 # Courier pricing: ₹75 for first 1 kg, +₹40 per additional 500 g slab (ceiling).
 _COURIER_BASE      = 75
@@ -50,7 +58,8 @@ def courier_charge(items: dict[str, int]) -> float:
     ₹75 for the first kg, +₹40 per additional 500 g slab (ceiling division).
     Returns 0 for an empty cart.
     """
-    clean = {k: int(q) for k, q in items.items() if q and int(q) > 0}
+    clean = {k: int(q) for k, q in items.items()
+             if k != INDIA_POST_KEY and q and int(q) > 0}
     if not clean:
         return 0.0
     weight = sum(_WEIGHT_G.get(k, 0) * q for k, q in clean.items())
@@ -58,6 +67,8 @@ def courier_charge(items: dict[str, int]) -> float:
     base = _COURIER_BASE + extra_slabs * _COURIER_SLAB_RATE
     if sum(clean.values()) >= _BULK_QTY_THRESHOLD:
         base *= (1 - _BULK_COURIER_DISCOUNT)
+    if items.get(INDIA_POST_KEY):
+        base += INDIA_POST_PREMIUM
     return float(round(base))
 
 # Divya teacher (coordinator) earns a flat commission per physical book

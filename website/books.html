@@ -11,9 +11,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Aksharathelicham by Dr. Divya M – New Edition | Printosky</title>
   <link rel="canonical" href="https://printosky.com/books">
-  <meta name="description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Upgraded edition releasing 1 January 2027. MRP ₹250.">
+  <meta name="description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. Pre-publication booking ₹100.">
   <meta property="og:title" content="Aksharathelicham by Dr. Divya M – New Edition | Printosky">
-  <meta property="og:description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Upgraded edition releasing 1 January 2027. MRP ₹250.">
+  <meta property="og:description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. Pre-publication booking ₹100.">
   <meta property="og:url" content="https://printosky.com/books">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://printosky.com/assets/og-image.png">
@@ -34,6 +34,10 @@
     h3 { color:#6f2580; font-size:1.3rem; text-align:center; margin-bottom:8px; }
     label { display:block; font-weight:600; margin-top:10px; }
     input, textarea { display:block; width:100%; margin-top:4px; padding:10px 12px; border:1.5px solid #9bbfa9; border-radius:8px; font:inherit; font-size:16px; }
+    fieldset { border:0; margin-top:10px; }
+    legend { font-weight:600; }
+    .opt { display:flex; gap:10px; align-items:center; font-weight:400; margin-top:8px; }
+    .opt input { display:inline; width:20px; height:20px; margin:0; flex:none; }
     .total { font-size:1.15rem; font-weight:800; color:#128040; text-align:center; margin:16px 0; }
     .pay { background:#eefaf3; border-radius:12px; padding:16px; text-align:center; }
     .pay img { display:block; width:100%; max-width:230px; height:auto; margin:10px auto; }
@@ -52,30 +56,35 @@
   <header><a href="/">Printosky</a></header>
   <main>
     <img class="cover" src="assets/book-aksharathelicham.jpg" alt="Front cover of Aksharathelicham by Dr. Divya M" width="700" height="954">
-    <div class="badge">Upgraded edition · 1 January 2027</div>
+    <div class="badge">Updated 3rd edition · Pre-publication</div>
     <h1>Aksharathelicham</h1>
     <h2 lang="ml">അക്ഷരത്തെളിച്ചം</h2>
     <p>by Dr. Divya M</p>
     <p>Published by Printosky</p>
-    <p class="price">MRP ₹250</p>
+    <p class="price">Book now for ₹100</p>
+    <p>Pay the rest, with delivery charges, when you buy.</p>
     <p>A primer that introduces Malayalam letters through structured practice, for children, teachers, parents and anyone learning to read Malayalam.</p>
-    <form id="order" novalidate>
-      <h3>Order by courier</h3>
-      <label>Name<input name="name" autocomplete="name" required></label>
-      <label>Phone<input name="phone" type="tel" inputmode="numeric" autocomplete="tel" required></label>
-      <label>Delivery address<textarea name="address" rows="3" autocomplete="street-address" required></textarea></label>
-      <label>PIN code<input name="pincode" inputmode="numeric" maxlength="6" autocomplete="postal-code" required></label>
+    <form id="order">
+      <h3>Pre-book your copy</h3>
+      <label>Name *<input name="name" autocomplete="name" required></label>
+      <label>Phone *<input name="phone" type="tel" inputmode="numeric" autocomplete="tel" required></label>
+      <label>Delivery address *<textarea name="address" rows="3" autocomplete="street-address" required></textarea></label>
+      <label>PIN code *<input name="pincode" inputmode="numeric" maxlength="6" autocomplete="postal-code" required></label>
+      <fieldset><legend>Send by *</legend>
+        <label class="opt"><input type="radio" name="ship_by" value="courier" required> Regular courier</label>
+        <label class="opt"><input type="radio" name="ship_by" value="india_post"> India Post (₹15 extra)</label>
+      </fieldset>
       <label>Copies<input name="copies" type="number" min="1" max="20" value="1" required></label>
       <p class="total" id="total" aria-live="polite"></p>
       <div class="pay">
-        <p><strong>Pay the total by UPI</strong></p>
+        <p><strong>Pay the booking amount by UPI</strong></p>
         <img src="assets/pay-sib-qr.png" alt="UPI QR code for Oxygen Students Paradise" width="600" height="600">
         <p>UPI ID<br><strong class="copy">bhqr.2323001A@sib</strong></p>
         <p>GPay number<br><strong class="copy">9072034907</strong></p>
       </div>
       <label>UPI transaction ID (after paying)<input name="payment_ref" autocomplete="off" required></label>
       <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button class="btn" type="submit">Place order</button>
+      <button class="btn" type="submit">Book my copy</button>
       <p id="msg" role="alert"></p>
     </form>
     <p class="help">Questions? Call 94957 06405</p>
@@ -87,9 +96,7 @@
         msg = document.getElementById('msg'), btn = f.querySelector('button');
     function show() {
       var n = Math.min(20, Math.max(1, parseInt(f.copies.value, 10) || 1));
-      var courier = 75 + Math.ceil(Math.max(0, n * 500 - 1000) / 500) * 40;
-      if (n >= 5) courier = Math.round(courier * 0.93);
-      total.textContent = '₹' + (n * 250) + ' + ₹' + courier + ' courier = ₹' + (n * 250 + courier);
+      total.textContent = 'Booking amount: ₹' + (n * 100);
     }
     f.copies.addEventListener('input', show); show();
     f.addEventListener('submit', function (e) {
@@ -102,7 +109,7 @@
       }).then(function (r) { return r.json(); }).then(function (j) {
         if (!j.ok) throw new Error(j.error);
         f.reset(); show(); msg.className = 'ok';
-        msg.textContent = 'Order ' + j.order_code + ' received. We will check your payment and send the book.';
+        msg.textContent = 'Order ' + j.order_code + ' received. We will check your payment and confirm your booking.';
       }).catch(function (err) {
         btn.disabled = false;
         msg.textContent = err instanceof TypeError || !err.message

@@ -1769,6 +1769,7 @@
           <option value="dispatched">Dispatched</option>
           <option value="delivered">Delivered</option>
           <option value="awaiting_payment">Awaiting payment</option>
+          <option value="partially_paid">Booked · balance due</option>
           <option value="collecting">In progress</option>
           <option value="cancelled">Cancelled</option>
           <option value="all">All</option>
@@ -6174,7 +6175,16 @@ function renderPayments(rows) {
       <div style="color:#555;margin-top:2px">${_bookItemsSummary(o.items)}</div>
       <div style="color:#555;margin-top:2px">${bal}</div>`;
     let body;
-    if (o.pending && o.pending.length) {
+    const web = o.source === 'website';
+    const ref = web ? `<div style="margin-top:2px">UPI ref: <strong>${String(o.payment_ref || '').replace(/[^A-Za-z0-9]/g,'')}</strong></div>` : '';
+    if (web && o.pending && o.pending.length) {
+      body = o.pending.map(p => `${ref}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="ctrl-btn" style="background:#16a34a;color:#fff;border-color:#16a34a" onclick="verifyPayment(${p.payid},'part',${o.booking})">✅ Booking ₹${o.booking} received</button>
+          <button class="ctrl-btn" style="background:#dc2626;color:#fff;border-color:#dc2626" onclick="verifyPayment(${p.payid},'reject')">❌ Not received</button>
+        </div>`).join('');
+    } else if (web && o.status === 'partially_paid') {
+      body = `<div style="margin-top:8px"><button class="ctrl-btn" onclick="balanceReceived('${o.order_code}', ${o.balance})">✅ Balance ₹${o.balance} received</button></div>`;
+    } else if (o.pending && o.pending.length) {
       // A screenshot to act on — one Full/Part/Not-received set per pending payment.
       body = o.pending.map(p => `<div style="display:flex;gap:12px;margin-top:8px;border-top:1px dashed #e6c98a;padding-top:8px">
         <div>${proofImg(p.proof_url)}</div>
@@ -6192,16 +6202,32 @@ function renderPayments(rows) {
   box.innerHTML = `<div style="font-weight:600;font-size:.9rem;margin-bottom:6px">💳 Payments to verify (${rows.length})</div>${cards}`;
 }
 
-async function verifyPayment(payid, kind) {
+async function balanceReceived(code, balance) {
+  if (!confirm(`Record ₹${balance} as received for ${code}? This confirms the order.`)) return;
+  try {
+    const r = await fetch(`${ACAD_API}/admin/book-orders/${code}/balance-received`, {
+      method: 'POST', headers: { 'X-Admin-Password': _convPw() },
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) { alert(data.error || ('HTTP ' + r.status)); return; }
+    loadPaymentsToVerify();
+    loadBookOrders();
+  } catch (e) { alert('Network error: ' + e.message); }
+}
+
+async function verifyPayment(payid, kind, preset) {
   let amount = null;
-  if (kind === 'part') {
+  if (preset) {
+    if (!confirm(`Confirm ₹${preset} booking amount is in the bank?`)) return;
+    amount = preset;
+  } else if (kind === 'part') {
     const a = prompt('Part payment — how much was actually paid (₹)?', '');
     if (a === null) return;
     amount = parseFloat(a);
     if (!(amount > 0)) { alert('Enter an amount greater than 0.'); return; }
   } else if (kind === 'reject') {
     if (!confirm('Mark this payment as NOT received?\n\nThe customer will be asked to re-send a valid screenshot.')) return;
-  } else {
+  } else if (!preset) {
     if (!confirm('Confirm this screenshot as FULL payment of the balance?')) return;
   }
   try {
@@ -6250,7 +6276,7 @@ async function loadBookOrders() {
 
 function _bookItemsSummary(items) {
   if (!items) return '—';
-  const names = { aksharathelicham: 'Aksharathelicham', malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
+  const names = { india_post: 'By India Post', aksharathelicham: 'Aksharathelicham', malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
   const parts = Object.entries(items)
     .filter(([, q]) => q > 0)
     .map(([k, q]) => `${names[k] || k} × ${q}`);
@@ -6279,7 +6305,7 @@ function renderBookOrders(rows) {
          </a>`
       : `<span style="font-size:.8rem;color:#999">No payment screenshot received yet.</span>`);
     const actions = [];
-    if (o.status === 'payment_review')
+    if (o.status === 'payment_review' && o.source !== 'website')
       actions.push(`<button class="ctrl-btn" onclick="confirmBookOrder('${o.order_code}')">✅ Confirm payment</button>`);
     if (o.status === 'confirmed') {
       if (!o.packed_at)
@@ -6298,6 +6324,8 @@ function renderBookOrders(rows) {
       ? `<span style="background:#dcfce7;color:#166534;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle" title="Free replacement reship${o.parent_order_code ? ' for ' + o.parent_order_code : ''}">↩ REPLACEMENT</span>`
       : o.source === 'walk_in'
       ? `<span style="background:#eef2ff;color:#3730a3;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WALK-IN</span>`
+      : o.source === 'website'
+      ? `<span style="background:#dcfce7;color:#166534;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WEB PRE-BOOKING</span>`
       : o.source === 'divya'
       ? `<span style="background:#fef3c7;color:#92400e;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">DIVYA</span>`
       : '';

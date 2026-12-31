@@ -472,6 +472,32 @@ def _handle_admin_book_orders_list(h) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+def _handle_admin_balance_received(h, order_code: str) -> None:
+    """POST /admin/book-orders/<code>/balance-received — a pre-booked order's
+    remaining amount was collected. Records it on the payment ledger, which
+    confirms the order.
+    """
+    if not _auth_admin_pw(_admin_pw_from_request(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+    try:
+        from book_bot import verify_payment_from_admin
+        from db_cloud import get_book_order, add_book_payment
+        order = get_book_order(order_code) or {}
+        if order.get("status") != "partially_paid":
+            _json_response(h, 400, {"error": "Order has no balance waiting"})
+            return
+        pay = add_book_payment(order_code, None)
+        if not pay:
+            _json_response(h, 500, {"error": "Could not record the payment"})
+            return
+        result = verify_payment_from_admin(pay["id"], "full")
+        _json_response(h, 200 if result.get("ok") else 500, result)
+    except Exception as exc:
+        logger.error("balance-received error for %s: %s", order_code, exc)
+        _json_response(h, 500, {"error": str(exc)})
+
+
 def _handle_admin_book_order_confirm(h, order_code: str) -> None:
     """POST /admin/book-orders/<code>/confirm — owner confirms payment received.
     Marks the order confirmed and messages the customer 'order confirmed'.
@@ -717,6 +743,7 @@ def _handle_admin_payments_to_verify(h) -> None:
         return
     try:
         from db_cloud import list_book_orders, get_book_payments, book_amount_paid
+        from book_catalog import PREBOOK_AMOUNT
         out = []
         # Keep an order in the panel until its payment is fully cleared (confirmed):
         # payment_review = a screenshot to act on; partially_paid = money in but a
@@ -734,6 +761,8 @@ def _handle_admin_payments_to_verify(h) -> None:
                     "order_code": code, "name": o.get("name"), "phone": o.get("phone"),
                     "items": o.get("items"), "status": status,
                     "grand_total": grand, "paid": paid, "balance": grand - paid,
+                    "source": o.get("source"), "payment_ref": o.get("payment_ref"),
+                    "booking": PREBOOK_AMOUNT * int((o.get("items") or {}).get("aksharathelicham") or 0),
                     "pending": pending,
                 })
         _json_response(h, 200, {"payments": out})
@@ -1024,6 +1053,8 @@ def _handle_admin_dispatch_sheet(h) -> None:
                 f'<div class="pod-banner">&#128424; PRINT FIRST: {", ".join(pod_files)}</div>'
                 if pod_files else ""
             )
+            if items.get("india_post"):
+                pod_banner += '<div class="pod-banner">SEND BY INDIA POST</div>'
             raw_phone = order.get("phone") or order.get("contact_phone") or "&mdash;"
             phone = (
                 raw_phone[2:]
@@ -1206,6 +1237,8 @@ def _handle_admin_book_order_edit(h, body, order_code: str) -> None:
             if not items:
                 _json_response(h, 400, {"error": "An order needs at least one book"})
                 return
+            if (order.get("items") or {}).get(bc.INDIA_POST_KEY):
+                items[bc.INDIA_POST_KEY] = 1
             totals = bc.compute_totals(items)
             deliv = fields.get("delivery_method") or order.get("delivery_method") or "courier"
             courier = 0.0 if deliv == "xtraa_office" else totals["courier"]
@@ -1931,6 +1964,8 @@ def _norm_book_items(raw) -> dict:
             q = 0
         if q > 0:
             out[k] = q
+    if out and (raw or {}).get("india_post"):
+        out["india_post"] = 1
     return out
 
 

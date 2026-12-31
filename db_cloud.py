@@ -3096,7 +3096,7 @@ def find_abandoned_book_carts(idle_hours: int = 2, window_hours: int = 24,
         window_cut = (now - timedelta(hours=window_hours)).isoformat()
         rows = (
             _client().table("book_orders")
-            .select("order_code,phone,name,items,status,updated_at")
+            .select("order_code,phone,name,items,status,updated_at,source")
             .in_("status", ["collecting", "awaiting_payment"])
             .is_("abandoned_reminder_at", "null")
             .lt("updated_at", idle_cut)
@@ -3107,7 +3107,7 @@ def find_abandoned_book_carts(idle_hours: int = 2, window_hours: int = 24,
             .data
             or []
         )
-        return rows
+        return [r for r in rows if r.get("source") != "website"]
     except Exception as exc:
         logger.error("find_abandoned_book_carts error: %s", exc)
         return []
@@ -3132,7 +3132,7 @@ def find_stale_payment_reviews(idle_minutes: int = 30, cooldown_hours: int = 3,
         rows = (
             _client().table("book_orders")
             .select("order_code,phone,name,address,items,status,"
-                    "payment_proof_url,verifier_reminder_at,updated_at")
+                    "payment_proof_url,verifier_reminder_at,updated_at,source")
             .eq("status", "payment_review")
             .lt("updated_at", idle_cut)
             .or_(f"verifier_reminder_at.is.null,verifier_reminder_at.lt.{cooldown_cut}")
@@ -3142,7 +3142,8 @@ def find_stale_payment_reviews(idle_minutes: int = 30, cooldown_hours: int = 3,
             .data
             or []
         )
-        return rows
+        # Web orders are checked in admin; the WhatsApp "Full" tap would be wrong.
+        return [r for r in rows if r.get("source") != "website"]
     except Exception as exc:
         logger.error("find_stale_payment_reviews error: %s", exc)
         return []

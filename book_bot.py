@@ -2118,7 +2118,15 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
         return
 
     _dbc.update_book_order(code, status="partially_paid" if paid > 0 else "awaiting_payment")
-    if cust:
+    if order.get("source") == "website":
+        # Pre-booking: the balance is due at purchase, so don't ask for it now.
+        if cust:
+            _send_text(cust,
+                       f"⚠️ We couldn't verify your payment for *{code}*. Please call 94957 06405."
+                       if rejected else
+                       f"✅ Booking received: ₹{paid:.0f} for *{code}*. "
+                       f"Balance ₹{balance:.0f} is payable at purchase.")
+    elif cust:
         _dbc.save_session(DB, cust, step="book_pay", needs_human=False)
         if rejected:
             tail = (f"You've paid ₹{paid:.0f} so far; balance ₹{balance:.0f}. "
@@ -2560,6 +2568,10 @@ def confirm_book_order(order_code: str) -> dict:
         return {"ok": False, "error": "Order not found"}
     if order.get("status") == "confirmed":
         return {"ok": True, "already_confirmed": True, "order": order}
+    # A web pre-booking is not confirmed until the whole amount is in.
+    if order.get("source") == "website" and (
+            _dbc.book_amount_paid(order_code) < _order_totals(order)["grand_total"]):
+        return {"ok": False, "error": "balance_due", "order": order}
 
     from datetime import datetime, timezone
     items = order.get("items") or {}

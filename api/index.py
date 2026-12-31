@@ -2525,6 +2525,7 @@ def _handle_staff_resume(h, body: bytes) -> None:
 # ── Admin handlers (extracted to api/handlers_admin.py) ─────────────────────
 from api.handlers_admin import (  # noqa: E402
     _handle_admin_book_order_confirm,
+    _handle_admin_balance_received,
     _handle_admin_book_order_create,
     _handle_admin_book_order_deliver,
     _handle_admin_book_order_dispatch,
@@ -4256,6 +4257,12 @@ class handler(BaseHTTPRequestHandler):
         )
         if _book_confirm:
             _handle_admin_book_order_confirm(self, _book_confirm.group(1))
+            return
+        _book_balance = re.match(
+            r"^/admin/book-orders/([A-Za-z0-9\-]+)/balance-received$", self.path,
+        )
+        if _book_balance:
+            _handle_admin_balance_received(self, _book_balance.group(1))
             return
         _book_dispatch = re.match(
             r"^/admin/book-orders/([A-Za-z0-9\-]+)/dispatch$", self.path,
