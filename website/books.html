@@ -17,22 +17,27 @@
   <meta property="og:url" content="https://printosky.com/books">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://printosky.com/assets/og-image.png">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;600;800&family=Noto+Sans+Malayalam:wght@700&display=swap" rel="stylesheet">
   <style>
     * { box-sizing:border-box; margin:0; padding:0; }
-    body { font-family:system-ui,sans-serif; background:#f8f4ef; color:#1a1a2e; line-height:1.6; }
-    header, footer { background:#1a1a2e; color:#fff; padding:16px 20px; }
-    header a, footer a { color:#fff; text-decoration:none; }
-    main { max-width:620px; margin:32px auto; padding:28px 22px; background:#fff; border-radius:14px; text-align:center; }
-    h1 { font-size:1.9rem; }
-    .badge { display:inline-block; background:#f5a623; border-radius:99px; padding:4px 14px; font-weight:700; margin-bottom:14px; }
-    .price { font-size:1.5rem; font-weight:800; margin:14px 0; }
-    .btn { display:inline-block; margin-top:18px; background:#0f7b6c; color:#fff; padding:12px 22px; border-radius:10px; text-decoration:none; font-weight:700; }
+    body { font-family:'Baloo 2',system-ui,sans-serif; background:#128040 url(assets/letters-backdrop.svg); color:#222; line-height:1.6; min-height:100vh; display:flex; flex-direction:column; }
+    header, footer { background:#0f6e37; color:#fff; padding:14px 20px; text-align:center; }
+    header a, footer a { color:#fff; text-decoration:none; font-weight:800; }
+    main { width:calc(100% - 32px); max-width:560px; margin:28px auto; padding:26px 22px 30px; background:#fff; border:5px solid #3ecf82; border-radius:6px; text-align:center; flex:none; }
+    .cover { display:block; width:100%; max-width:300px; height:auto; margin:0 auto 20px; box-shadow:0 10px 28px rgba(0,0,0,.28); }
+    .badge { display:inline-block; background:#d6246e; color:#fff; border-radius:99px; padding:4px 16px; font-weight:600; margin-bottom:12px; }
+    h1 { font-size:2rem; color:#6f2580; line-height:1.3; }
+    h2 { font-family:'Noto Sans Malayalam','Manjari',sans-serif; font-size:1.5rem; color:#128040; margin-bottom:6px; }
+    .price { font-size:1.7rem; font-weight:800; color:#128040; margin:12px 0; }
+    .btn { display:inline-block; margin-top:20px; background:#128040; color:#fff; padding:12px 28px; border-radius:99px; text-decoration:none; font-weight:800; }
+    footer { margin-top:auto; }
   </style>
   <script src="analytics.js" defer></script>
 </head>
 <body>
   <header><a href="/">Printosky</a></header>
   <main>
+    <img class="cover" src="assets/book-aksharathelicham.jpg" alt="Front cover of Aksharathelicham by Dr. Divya M" width="333" height="457">
     <div class="badge">Upgraded edition · 1 January 2027</div>
     <h1>Aksharathelicham</h1>
     <h2 lang="ml">അക്ഷരത്തെളിച്ചം</h2>
