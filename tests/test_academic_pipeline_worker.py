@@ -187,3 +187,54 @@ class TestPollBatchResilience:
         # The good order must still have been processed despite the bad one.
         assert any(u["name"] == "PROJ-2026-001-phase1.docx" for u in store["uploads"]), \
             "later order was skipped because a malformed order aborted the batch"
+
+
+# ── What gets written into the docx column ────────────────────────────────────
+#
+# Until 2026-12-31 the worker stored `get_public_url(...)`, the last place in
+# the project still baking a world-readable storage link into a row. #144 had
+# already moved everything else to signing at read time, and that one call is
+# why academic-outputs could not be made private: every link written after the
+# flip would 403, silently, whenever something finally read one.
+
+class TestDocxColumnHoldsASignableReference:
+
+    def _written(self, store):
+        """The docx column from the status update the worker just made."""
+        payload = store["status_updates"][-1]
+        field = "phase1_docx_path" if "phase1_docx_path" in payload else "phase2_docx_path"
+        return payload[field]
+
+    def test_phase1_stores_the_object_key(self, monkeypatch, tmp_path):
+        store = _new_store()
+        with _install(monkeypatch, store, tmp_path):
+            apw._process(_good_order("chapters_generating"))
+        assert self._written(store) == "PROJ-2026-001-phase1.docx"
+
+    def test_phase2_stores_the_object_key(self, monkeypatch, tmp_path):
+        store = _new_store()
+        with _install(monkeypatch, store, tmp_path):
+            apw._process(_good_order("final_generating"))
+        assert self._written(store) == "PROJ-2026-001-phase2.docx"
+
+    def test_it_is_not_a_public_url(self, monkeypatch, tmp_path):
+        """A /object/public/ link dies the moment the bucket goes private."""
+        store = _new_store()
+        with _install(monkeypatch, store, tmp_path):
+            apw._process(_good_order("chapters_generating"))
+        written = self._written(store)
+        assert "/object/public/" not in written, (
+            f"the worker is storing a world-readable URL again: {written}"
+        )
+        assert "://" not in written, (
+            f"expected a bare object key, got a URL: {written}"
+        )
+
+    def test_what_is_stored_resolves_through_the_signer(self, monkeypatch, tmp_path):
+        """storage_ref() must recognise it, or signing it later is impossible."""
+        from db_cloud import storage_ref
+        store = _new_store()
+        with _install(monkeypatch, store, tmp_path):
+            apw._process(_good_order("chapters_generating"))
+        bucket, key = storage_ref(self._written(store), apw.STORAGE_BUCKET)
+        assert (bucket, key) == ("academic-outputs", "PROJ-2026-001-phase1.docx")
