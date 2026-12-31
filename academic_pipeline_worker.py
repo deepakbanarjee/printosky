@@ -140,13 +140,24 @@ def _process(order: dict) -> None:
              # overwrites the object instead of erroring on a duplicate name.
              "upsert": "true"},
         )
-        public_url: str = _client().storage.from_(STORAGE_BUCKET).get_public_url(storage_filename)
+        # Store the object key, not a public URL. #144 moved this project to
+        # signing at read time — a row holds a stable reference and whoever
+        # serves it calls db_cloud.signed_url(), which accepts a bare key.
+        # get_public_url() here was the last place still baking a
+        # world-readable link into a row, and it is why academic-outputs
+        # could not be made private: every link written after the flip would
+        # 403, silently, whenever something finally read one.
+        #
+        # Safe to change what is stored: nothing consumes these two columns
+        # today (db_cloud_academic lists them in a SELECT and that is all),
+        # and no row holds a value, so there is nothing to backfill.
+        storage_ref_key: str = storage_filename
 
         docx_field  = "phase1_docx_path" if phase == 1 else "phase2_docx_path"
         next_status = "chapters_qc"      if phase == 1 else "final_qc"
 
         _client().table("academic_orders").update({
-            docx_field:   public_url,
+            docx_field:   storage_ref_key,
             "status":     next_status,
             "updated_at": datetime.datetime.utcnow().isoformat(),
         }).eq("project_id", project_id).execute()
