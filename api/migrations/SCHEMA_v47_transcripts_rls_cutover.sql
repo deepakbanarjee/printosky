@@ -32,10 +32,25 @@
 --   3. Only then apply this file.
 --   4. Reload once more and confirm the console still lists transcripts.
 --
--- Rollback, if the console goes blank:
+-- Two names per table, because production has drifted from the checked-in
+-- migrations. supabase/migrations/20260713000000_manuscript_transcripts.sql
+-- creates `anon_all_transcripts` TO anon; the live database instead holds
+-- `public_all_transcripts` TO public. Permissive policies are OR-ed, so
+-- dropping only the one this database happens to have would leave the other
+-- in place on any database built the other way — a fresh project, a preview
+-- branch, `supabase db reset` — and anon would keep full access behind a new
+-- `authenticated` policy that looks like it tightened something. Dropping
+-- both names is correct against either starting state, and `if exists` makes
+-- the spare drop a no-op. Caught by Codex on #145.
+--
+-- Rollback, if the console goes blank — restore the name this database had:
 --   drop policy "authenticated_all_transcripts" on public.manuscript_transcripts;
+--   -- production:
 --   create policy "public_all_transcripts" on public.manuscript_transcripts
 --     as permissive for all to public using (true) with check (true);
+--   -- a database built from supabase/migrations:
+--   create policy "anon_all_transcripts" on public.manuscript_transcripts
+--     as permissive for all to anon using (true) with check (true);
 --   (and the equivalent for transcript_corrections, to anon)
 
 begin;
@@ -45,15 +60,33 @@ begin;
 -- page source. A scanner was enumerating this project's REST API the day
 -- before this was written.
 drop policy if exists "public_all_transcripts" on public.manuscript_transcripts;
+drop policy if exists "anon_all_transcripts"   on public.manuscript_transcripts;
 create policy "authenticated_all_transcripts" on public.manuscript_transcripts
   as permissive for all to authenticated
   using (true) with check (true);
 
 -- Written by the console when staff correct a transcript; it is training data,
 -- so an anon writer can poison it as well as read it.
-drop policy if exists "anon_all_corrections" on public.transcript_corrections;
+drop policy if exists "anon_all_corrections"   on public.transcript_corrections;
+drop policy if exists "public_all_corrections" on public.transcript_corrections;
 create policy "authenticated_all_corrections" on public.transcript_corrections
   as permissive for all to authenticated
   using (true) with check (true);
+
+-- Prove it, rather than trusting the drops: this must return no rows. Any row
+-- is a permissive policy still open to anon on these two tables.
+do $$
+declare leftover text;
+begin
+  select string_agg(tablename || '.' || policyname, ', ')
+    into leftover
+  from pg_policies
+  where schemaname = 'public'
+    and tablename in ('manuscript_transcripts', 'transcript_corrections')
+    and (roles::text like '%anon%' or roles::text like '%public%');
+  if leftover is not null then
+    raise exception 'anon-readable policy still present after cutover: %', leftover;
+  end if;
+end $$;
 
 commit;
