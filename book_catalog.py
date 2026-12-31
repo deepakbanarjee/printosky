@@ -13,6 +13,7 @@ import re
 # Prices locked from the campaign poster (offer price vs MRP).
 # Labels are editable — correct the titles here if needed.
 BOOKS: dict[str, dict] = {
+    "aksharathelicham": {"label": "Aksharathelicham (Malayalam)", "mrp": 250, "price": 250},
     "malayalam": {"label": "Aksharamrutham (Malayalam)", "mrp": 250, "price": 200},
     "hindi":     {"label": "Vidyamrut (Hindi)",          "mrp": 200, "price": 150},
     "english":   {"label": "Easy English",               "mrp": 250, "price": 200},
@@ -21,11 +22,15 @@ BOOKS: dict[str, dict] = {
 # Stable display / selection order.
 BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
 
+# Everything an order can hold. BOOK_KEYS stays the three older titles (set
+# pricing and the WhatsApp menu); Aksharathelicham is sold through the web form.
+ITEM_KEYS: list[str] = ["aksharathelicham", *BOOK_KEYS]
+
 # Price for a complete set of all three (one of each). Honours the poster offer.
 SET_PRICE = 549
 
 # Book weights in grams (used for courier calculation).
-_WEIGHT_G: dict[str, int] = {"malayalam": 500, "hindi": 250, "english": 500}
+_WEIGHT_G: dict[str, int] = {"aksharathelicham": 500, "malayalam": 500, "hindi": 250, "english": 500}
 
 # Courier pricing: ₹75 for first 1 kg, +₹40 per additional 500 g slab (ceiling).
 _COURIER_BASE      = 75
@@ -356,7 +361,8 @@ def commission_for(items: dict[str, int]) -> float:
     Hindi and English commission goes to Pradeep sir — see pradeep_commission_for.
     Courier excluded. Single source of truth for the Divya settlement ledger.
     """
-    return float(COMMISSION_PER_BOOK * int(items.get("malayalam") or 0))
+    return float(COMMISSION_PER_BOOK * (int(items.get("malayalam") or 0)
+                                        + int(items.get("aksharathelicham") or 0)))
 
 
 def pradeep_commission_for(items: dict[str, int]) -> float:
@@ -396,7 +402,7 @@ def line_items(items: dict[str, int]) -> list[dict]:
     """
     clean = {k: int(q) for k, q in items.items() if q and int(q) > 0}
     out = []
-    for k in BOOK_KEYS:
+    for k in ITEM_KEYS:
         q = clean.get(k, 0)
         if q <= 0:
             continue

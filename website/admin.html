@@ -1798,6 +1798,8 @@
     <div style="background:#fff;color:#1a2330;border-radius:12px;padding:20px;max-width:430px;width:92%;max-height:92vh;overflow:auto">
       <div style="font-weight:600;font-size:16px;margin-bottom:12px">➕ New book order (walk-in / in-store)</div>
       <div style="display:grid;gap:10px;font-size:.9rem">
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharathelicham <span style="color:#888">ML · ₹250</span>
+          <input id="wi-ak" type="number" min="0" value="0" oninput="updateWiPreview()" style="width:60px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharamrutham <span style="color:#888">ML · ₹200</span>
           <input id="wi-ml" type="number" min="0" value="0" oninput="updateWiPreview()" style="width:60px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Vidyamrut <span style="color:#888">HI · ₹150</span>
@@ -1863,6 +1865,8 @@
       <div id="edit-title" style="font-weight:600;font-size:16px;margin-bottom:12px">✏️ Edit order</div>
       <input type="hidden" id="edit-code">
       <div style="display:grid;gap:10px;font-size:.9rem">
+        <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharathelicham <span style="color:#888">ML · ₹250</span>
+          <input id="edit-ak" type="number" min="0" value="0" oninput="updateEditPreview()" style="width:60px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharamrutham <span style="color:#888">ML · ₹200</span>
           <input id="edit-ml" type="number" min="0" value="0" oninput="updateEditPreview()" style="width:60px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
         <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Vidyamrut <span style="color:#888">HI · ₹150</span>
@@ -1906,6 +1910,8 @@
 
         <div>
           <div style="font-weight:600;font-size:.8rem;margin-bottom:5px">📦 Book(s) returned by customer</div>
+          <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharathelicham <span style="color:#888">ML</span>
+            <input id="ret-r-ak" type="number" min="0" value="0" style="width:56px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
           <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharamrutham <span style="color:#888">ML</span>
             <input id="ret-r-ml" type="number" min="0" value="0" style="width:56px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
           <label style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:5px">Vidyamrut <span style="color:#888">HI</span>
@@ -1933,6 +1939,8 @@
 
         <div id="ret-replacement-box">
           <div style="font-weight:600;font-size:.8rem;margin-bottom:5px">🔁 Replacement book(s) to send</div>
+          <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharathelicham <span style="color:#888">ML</span>
+            <input id="ret-p-ak" type="number" min="0" value="0" style="width:56px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
           <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharamrutham <span style="color:#888">ML</span>
             <input id="ret-p-ml" type="number" min="0" value="0" style="width:56px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
           <label style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:5px">Vidyamrut <span style="color:#888">HI</span>
@@ -6242,7 +6250,7 @@ async function loadBookOrders() {
 
 function _bookItemsSummary(items) {
   if (!items) return '—';
-  const names = { malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
+  const names = { aksharathelicham: 'Aksharathelicham', malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
   const parts = Object.entries(items)
     .filter(([, q]) => q > 0)
     .map(([k, q]) => `${names[k] || k} × ${q}`);
@@ -6297,6 +6305,7 @@ function renderBookOrders(rows) {
     const commLine = (o.via_divya === false)
       ? ''
       : `<div style="font-size:.78rem;color:#92400e;margin-top:3px">🏷️ Divya commission <strong>₹${o.commission || 0}</strong>${collLabel ? ' · ' + collLabel : ''}${o.divya_settled ? ' · <span style="color:#15803d">✓ settled</span>' : ''}${o.delivery_method === 'xtraa_office' ? ' · 🏫 Office pickup' : ''}</div>`;
+    const refTag = o.payment_ref ? `<div style="font-size:.8rem;margin-top:3px">UPI ref: <strong>${String(o.payment_ref).replace(/[^A-Za-z0-9]/g,'')}</strong></div>` : '';
     const payTag = o.payment_mode ? `<span style="color:#888;font-size:.7rem;margin-left:6px">${(o.payment_mode||'').toUpperCase()}</span>` : '';
     const shipInfo = (o.courier_name || o.tracking_no)
       ? `<div style="font-size:.78rem;color:#555;margin-top:2px">🚚 ${(o.courier_name || '')}${o.tracking_no ? ' · ' + o.tracking_no : ''}</div>` : '';
@@ -6308,6 +6317,7 @@ function renderBookOrders(rows) {
         <span style="color:${color};font-weight:700;text-transform:uppercase;font-size:.7rem;letter-spacing:.05em">${(o.status || '').replace('_', ' ')}</span>
       </div>
       <div style="font-size:.85rem;margin-top:5px">${_bookItemsSummary(o.items)} &nbsp;·&nbsp; <strong>₹${o.grand_total || 0}</strong>${payTag}</div>
+      ${refTag}
       ${commLine}
       <div style="font-size:.8rem;color:#555;margin-top:4px">📞 ${o.contact_phone || o.phone || '—'}${o.name ? ' · ' + o.name : ''}</div>
       <div style="font-size:.8rem;color:#555;margin-top:2px">📍 ${addr || '—'}</div>
@@ -6321,9 +6331,9 @@ function renderBookOrders(rows) {
 
 // ── Returns / replacements ──────────────────────────────────────────────
 function _retItems(prefix) {
-  const map = { ml: 'malayalam', hi: 'hindi', en: 'english' };
+  const map = { ak: 'aksharathelicham', ml: 'malayalam', hi: 'hindi', en: 'english' };
   const it = {};
-  ['ml', 'hi', 'en'].forEach(k => {
+  ['ak', 'ml', 'hi', 'en'].forEach(k => {
     const el = document.getElementById(prefix + k);
     const v = parseInt((el && el.value) || '0', 10);
     if (v > 0) it[map[k]] = v;
@@ -6332,7 +6342,7 @@ function _retItems(prefix) {
 }
 
 // Offer prices from book_catalog.py (source of truth for the sell price).
-const _BOOK_PRICES = { malayalam: 200, hindi: 150, english: 200 };
+const _BOOK_PRICES = { aksharathelicham: 250, malayalam: 200, hindi: 150, english: 200 };
 
 function _itemsValue(it) {
   return Object.keys(it || {}).reduce((s, k) => s + (_BOOK_PRICES[k] || 0) * it[k], 0);
@@ -6343,7 +6353,7 @@ function openReturnModal(code) {
   document.getElementById('ret-code').value = code;
   document.getElementById('return-order-label').textContent =
     `Order ${code}${o && o.name ? ' · ' + o.name : ''}${o ? ' · ' + _bookItemsSummary(o.items) : ''}`;
-  ['ret-r-ml', 'ret-r-hi', 'ret-r-en', 'ret-p-ml', 'ret-p-hi', 'ret-p-en'].forEach(id => {
+  ['ret-r-ak', 'ret-p-ak', 'ret-r-ml', 'ret-r-hi', 'ret-r-en', 'ret-p-ml', 'ret-p-hi', 'ret-p-en'].forEach(id => {
     const el = document.getElementById(id); el.value = '0'; el.oninput = recomputeReturnMoney;
   });
   document.getElementById('ret-inward').value = '0';
@@ -6724,7 +6734,7 @@ function openWalkInForm() {
     _adminPwPrompt(false).then(pw => { if (pw) { sessionStorage.setItem('admin_pw_cache', pw); openWalkInForm(); } });
     return;
   }
-  ['wi-ml', 'wi-hi', 'wi-en'].forEach(id => document.getElementById(id).value = 0);
+  ['wi-ak', 'wi-ml', 'wi-hi', 'wi-en'].forEach(id => document.getElementById(id).value = 0);
   ['wi-name', 'wi-phone', 'wi-address'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('wi-payment').value = 'cash';
   document.getElementById('wi-collected').value = 'oxygen';
@@ -6751,17 +6761,18 @@ function onWiHanded() {
 function closeWalkInForm() { document.getElementById('walkin-modal').style.display = 'none'; }
 
 // Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync with backend constants.
-function _calcBookOrder(ml, hi, en, delivery) {
+function _calcBookOrder(ml, hi, en, delivery, ak) {
+  ak = Math.max(0, parseInt(ak) || 0);
   ml = Math.max(0, parseInt(ml) || 0);
   hi = Math.max(0, parseInt(hi) || 0);
   en = Math.max(0, parseInt(en) || 0);
-  const total = ml + hi + en;
+  const total = ak + ml + hi + en;
   if (!total) return null;
   // Set pricing: all three books at same quantity
-  const booksTotal = (ml && hi && en && ml === hi && hi === en)
+  const booksTotal = ak * 250 + ((ml && hi && en && ml === hi && hi === en)
     ? 549 * ml
-    : ml * 200 + hi * 150 + en * 200;
-  const weight = ml * 500 + hi * 250 + en * 500;
+    : ml * 200 + hi * 150 + en * 200);
+  const weight = ak * 500 + ml * 500 + hi * 250 + en * 500;
   let courier = 0;
   if (delivery !== 'xtraa_office') {
     const extraSlabs = Math.ceil(Math.max(0, weight - 1000) / 500);
@@ -6771,10 +6782,10 @@ function _calcBookOrder(ml, hi, en, delivery) {
   return { booksTotal, courier, grandTotal: booksTotal + courier, weight };
 }
 
-function _renderOrderPreview(elId, ml, hi, en, delivery) {
+function _renderOrderPreview(elId, ml, hi, en, delivery, ak) {
   const el = document.getElementById(elId);
   if (!el) return;
-  const r = _calcBookOrder(ml, hi, en, delivery);
+  const r = _calcBookOrder(ml, hi, en, delivery, ak);
   if (!r) { el.style.display = 'none'; return; }
   const courierLine = r.courier > 0
     ? `<div style="display:flex;justify-content:space-between"><span style="color:#555">Courier (${r.weight}g)</span><span>₹${r.courier}</span></div>`
@@ -6793,7 +6804,8 @@ function updateWiPreview() {
     document.getElementById('wi-ml').value,
     document.getElementById('wi-hi').value,
     document.getElementById('wi-en').value,
-    delivery);
+    delivery,
+    document.getElementById('wi-ak').value);
 }
 
 function updateEditPreview() {
@@ -6801,17 +6813,19 @@ function updateEditPreview() {
     document.getElementById('edit-ml').value,
     document.getElementById('edit-hi').value,
     document.getElementById('edit-en').value,
-    document.getElementById('edit-delivery').value || 'courier');
+    document.getElementById('edit-delivery').value || 'courier',
+    document.getElementById('edit-ak').value);
 }
 
 async function submitWalkIn() {
   const items = {
+    aksharathelicham: parseInt(document.getElementById('wi-ak').value || '0', 10),
     malayalam: parseInt(document.getElementById('wi-ml').value || '0', 10),
     hindi:     parseInt(document.getElementById('wi-hi').value || '0', 10),
     english:   parseInt(document.getElementById('wi-en').value || '0', 10),
   };
   const err = document.getElementById('wi-error');
-  if (!(items.malayalam + items.hindi + items.english)) { err.textContent = 'Select at least one book (quantity > 0).'; return; }
+  if (!(items.aksharathelicham + items.malayalam + items.hindi + items.english)) { err.textContent = 'Select at least one book (quantity > 0).'; return; }
   const name = document.getElementById('wi-name').value.trim();
   const phone = document.getElementById('wi-phone').value.trim();
   if (!name) { err.textContent = 'Customer name is required.'; return; }
@@ -7057,6 +7071,7 @@ function openEditBookOrder(code) {
   const items = o.items || {};
   document.getElementById('edit-code').value = code;
   document.getElementById('edit-title').textContent = `✏️ Edit ${code}`;
+  document.getElementById('edit-ak').value = items.aksharathelicham || 0;
   document.getElementById('edit-ml').value = items.malayalam || 0;
   document.getElementById('edit-hi').value = items.hindi || 0;
   document.getElementById('edit-en').value = items.english || 0;
@@ -7086,8 +7101,8 @@ function openBookOrderDetail(code) {
     timeZone:'Asia/Kolkata', day:'numeric', month:'short', year:'numeric',
     hour:'2-digit', minute:'2-digit'
   }) : '—';
-  const bookNames  = { malayalam:'Aksharamrutham (ML)', hindi:'Vidyamrut (HI)', english:'Easy English (EN)' };
-  const bookPrices = { malayalam:200, hindi:150, english:200 };
+  const bookNames  = { aksharathelicham:'Aksharathelicham', malayalam:'Aksharamrutham (ML)', hindi:'Vidyamrut (HI)', english:'Easy English (EN)' };
+  const bookPrices = { aksharathelicham:250, malayalam:200, hindi:150, english:200 };
   const items = o.items || {};
   const itemLines = Object.entries(items).filter(([,q])=>q>0).map(([k,q])=>
     `<div style="display:flex;justify-content:space-between"><span>${bookNames[k]||k} × ${q}</span><span>₹${(bookPrices[k]||0)*q}</span></div>`
@@ -7099,7 +7114,7 @@ function openBookOrderDetail(code) {
        </a>`
     : `<span style="color:#999;font-size:.82rem">No screenshot received</span>`;
   const collLabel = { oxygen:'Oxygen collected', divya:'Divya collected', pending:'Payment pending' }[o.payment_collected_by] || (o.payment_collected_by||'—');
-  const srcTag = o.source === 'walk_in' ? ' · Walk-in' : o.source === 'divya' ? ' · Divya intake' : ' · WhatsApp';
+  const srcTag = o.source === 'walk_in' ? ' · Walk-in' : o.source === 'divya' ? ' · Divya intake' : o.source === 'website' ? ' · Web form' : ' · WhatsApp';
   document.getElementById('bd-title').innerHTML =
     `<span style="font-family:monospace;font-size:13px">${o.order_code}</span>&nbsp;` +
     `<span style="color:${color};font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em">${statusLabel}</span>`;
@@ -7161,11 +7176,12 @@ async function submitEditBookOrder() {
   const code = document.getElementById('edit-code').value;
   const err = document.getElementById('edit-error');
   const items = {
+    aksharathelicham: parseInt(document.getElementById('edit-ak').value || '0', 10),
     malayalam: parseInt(document.getElementById('edit-ml').value || '0', 10),
     hindi:     parseInt(document.getElementById('edit-hi').value || '0', 10),
     english:   parseInt(document.getElementById('edit-en').value || '0', 10),
   };
-  if (!(items.malayalam + items.hindi + items.english)) { err.textContent = 'An order needs at least one book.'; return; }
+  if (!(items.aksharathelicham + items.malayalam + items.hindi + items.english)) { err.textContent = 'An order needs at least one book.'; return; }
   const name = document.getElementById('edit-name').value.trim();
   const phone = document.getElementById('edit-phone').value.trim();
   if (!name) { err.textContent = 'Customer name is required.'; return; }

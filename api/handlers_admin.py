@@ -834,7 +834,7 @@ def _handle_admin_book_order_create(h, body) -> None:
         data = {}
     raw = data.get("items") or {}
     items = {}
-    for k in ("malayalam", "hindi", "english"):
+    for k in ("aksharathelicham", "malayalam", "hindi", "english"):
         try:
             q = int(raw.get(k) or 0)
         except (TypeError, ValueError):
@@ -975,6 +975,7 @@ def _handle_admin_dispatch_sheet(h) -> None:
         awaiting = [o for o in undispatched if o.get("packed_at")]
 
         BOOKS: dict[str, tuple[str, str]] = {
+            "aksharathelicham": ("Aksharathelicham", "STOCK"),
             "malayalam": ("Aksharamrutham", "STOCK"),
             "hindi":     ("Vidyamrut",      "POD"),
             "english":   ("Easy English",   "POD"),
@@ -1195,7 +1196,7 @@ def _handle_admin_book_order_edit(h, body, order_code: str) -> None:
         # Recompute money when items change.
         if isinstance(data.get("items"), dict):
             raw, items = data["items"], {}
-            for k in ("malayalam", "hindi", "english"):
+            for k in ("aksharathelicham", "malayalam", "hindi", "english"):
                 try:
                     q = int(raw.get(k) or 0)
                 except (TypeError, ValueError):
@@ -1923,7 +1924,7 @@ def _new_replacement_code() -> str:
 def _norm_book_items(raw) -> dict:
     """Coerce an items payload to {lang: positive-int} over the known languages."""
     out = {}
-    for k in ("malayalam", "hindi", "english"):
+    for k in ("aksharathelicham", "malayalam", "hindi", "english"):
         try:
             q = int((raw or {}).get(k) or 0)
         except (TypeError, ValueError):

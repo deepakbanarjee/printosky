@@ -2901,7 +2901,7 @@ def divya_ledger(include_settled: bool = False,
         gt = float(r.get("grand_total") or 0)
         items = r.get("items") or {}
         books = sum(int(v) for k, v in items.items()
-                    if k in ("malayalam", "hindi", "english") and v)
+                    if k in ("aksharathelicham", "malayalam", "hindi", "english") and v)
         settled = bool(r.get("divya_settled"))
 
         # Divya's own order (via_divya forced False by the self-order exemption
@@ -3746,3 +3746,14 @@ def list_notes_by_uploader(phone: str) -> list:
     except Exception as exc:
         logger.error("list_notes_by_uploader error %s: %s", phone, exc)
         return []
+
+
+def find_book_order_by_payment_ref(payment_ref: str) -> str:
+    """Order code already carrying this UPI reference, or "" (also on error)."""
+    try:
+        result = (_client().table("book_orders").select("order_code")
+                  .eq("payment_ref", payment_ref).limit(1).execute())
+        return result.data[0]["order_code"] if result.data else ""
+    except Exception as exc:
+        logger.error("find_book_order_by_payment_ref error: %s", exc)
+        return ""

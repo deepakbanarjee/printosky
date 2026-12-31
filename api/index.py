@@ -4421,6 +4421,10 @@ class handler(BaseHTTPRequestHandler):
         if self.path == "/order/staff-create":
             _handle_order_staff_create(self, body)
             return
+        if self.path == "/order/book":
+            from api.handlers_webbook import _handle_web_book_order
+            _handle_web_book_order(self, body)
+            return
         if self.path == "/order/book-service":
             _handle_order_book_service(self, body)
             return
