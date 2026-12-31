@@ -378,38 +378,63 @@ function setAuthState(ok) {
 }
 
 async function ensureAuth() {
+  // Returns true ONLY when this page holds a Supabase JWT. Both call sites
+  // already handle false — one shows "click \u2699 Setup", the other stops
+  // loading — but until 2026-12-31 every path here returned true, so neither
+  // ever ran and the console fell back to the anon key baked into its source.
+  //
+  // That is why the RLS policy on manuscript_transcripts had to stay
+  // `to public using (true)`: the console was never authenticated, so nothing
+  // but a wide-open policy could serve it. Anyone who loaded /dtp got a
+  // working console over 32 customers' transcripts, delete included.
   const existingJwt = sessionStorage.getItem("supabase_jwt");
   if (existingJwt && existingJwt !== "undefined" && existingJwt !== "null") {
     setAuthState(true);
     return true;
   }
+
   const token = (localStorage.getItem("storeToken") || sessionStorage.getItem("staff_pin") || "").trim();
-  const storeId = (localStorage.getItem("storeId") || "").trim();
+
+  // Keep the store-id default this function has always set, so nothing that
+  // reads it downstream changes behaviour with this fix.
+  if (!localStorage.getItem("storeId")) {
+    localStorage.setItem("storeId", "OSP");
+  }
+
+  // No credential on this machine, so there is nothing to authenticate with.
+  // This used to send `password: token || storeId || "OSP"` — a store id, or
+  // the literal "OSP", as the password. It fails the hash check every time,
+  // which is why auth.users shows no sign-in since 2026-11-12 while the
+  // console ran all day.
+  if (!token) {
+    setAuthState(false);
+    return false;
+  }
 
   try {
     const r = await fetch("/.netlify/functions/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "staff", password: token || storeId || "OSP" }),
+      body: JSON.stringify({ type: "staff", password: token }),
     });
     const d = await r.json();
-    if (d && d.ok !== false) {
-      if (d.supabase_jwt) sessionStorage.setItem("supabase_jwt", d.supabase_jwt);
+    // The JWT is the whole point: `ok: true` with a null supabase_jwt means
+    // the password passed but the Supabase sign-in behind it did not, and the
+    // page would be back on the anon key. `d.ok !== false` also let a
+    // malformed body through.
+    if (r.ok && d && d.ok === true && d.supabase_jwt) {
+      sessionStorage.setItem("supabase_jwt", d.supabase_jwt);
       setAuthState(true);
       return true;
     }
-  } catch (e) {}
-
-  if (token || storeId || sessionStorage.getItem("p_auth")) {
-    setAuthState(true);
-    return true;
+    console.error("dtp auth: refused or no JWT",
+                  { httpOk: r.ok, ok: d && d.ok, hasJwt: !!(d && d.supabase_jwt) });
+  } catch (exc) {
+    console.error("dtp auth: request failed", exc);
   }
 
-  if (!localStorage.getItem("storeId")) {
-    localStorage.setItem("storeId", "OSP");
-  }
-  setAuthState(true);
-  return true;
+  setAuthState(false);
+  return false;
 }
 
 // Setup: capture the store token / staff PIN / store code / store PC URL.
