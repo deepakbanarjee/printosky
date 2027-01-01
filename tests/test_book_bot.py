@@ -311,7 +311,7 @@ def test_start_does_not_wipe_awaiting_payment_order(fake):
 @pytest.mark.integration
 def test_part_then_full_two_screenshots_confirms(fake):
     db, sent = fake
-    code = _make_awaiting_order(db, {"malayalam": 3, "hindi": 2})   # grand 1044
+    code = _make_awaiting_order(db, {"malayalam": 3, "hindi": 2})   # grand 1125
 
     # Screenshot 1 → ledger row, forwarded to Anu.
     book_bot.handle_payment_proof(PHONE, b"img1", "image/jpeg")
@@ -328,9 +328,9 @@ def test_part_then_full_two_screenshots_confirms(fake):
     book_bot.handle_payment_proof(PHONE, b"img2", "image/jpeg")
     p2 = max(db.payments)
     assert p2 != p1
-    # Anu: full clears the remaining 544 → order confirmed.
+    # Anu: full clears the remaining 625 → order confirmed.
     book_bot.handle_verifier_reply(V, f"pf_{p2}")
-    assert db.book_amount_paid(code) == 1044
+    assert db.book_amount_paid(code) == 1125
     assert db.orders[code]["status"] == "confirmed"
     assert len(db.get_book_payments(code)) == 2           # every screenshot captured
 
@@ -356,7 +356,7 @@ def test_anu_can_act_on_any_screenshot_not_just_last(fake):
 @pytest.mark.integration
 def test_reject_after_partial_keeps_balance_and_asks_remaining(fake):
     db, sent = fake
-    code = _make_awaiting_order(db, {"malayalam": 3, "hindi": 2})   # grand 1044
+    code = _make_awaiting_order(db, {"malayalam": 3, "hindi": 2})   # grand 1125
     book_bot.handle_payment_proof(PHONE, b"1", "image/jpeg")
     p1 = max(db.payments)
     book_bot.handle_verifier_reply(V, f"pp_{p1}")
@@ -480,7 +480,7 @@ def test_all_three_one_tap_then_count_each(fake):
     book_bot.maybe_handle_book(PHONE, "qty_1")           # english → done
     assert db.sessions[PHONE]["step"] == "book_name"
     assert db.orders[code]["items"] == {"malayalam": 1, "hindi": 1, "english": 1}
-    assert db.orders[code]["grand_total"] == 664.0       # 549 set + 115 courier (1250g)
+    assert db.orders[code]["grand_total"] == 724.0       # 549 set + 175 courier (1250 g)
 
     book_bot.maybe_handle_book(PHONE, "Priya Krishnan")  # book_name step
     assert db.sessions[PHONE]["step"] == "book_address"
@@ -565,7 +565,7 @@ def test_pair_one_tap(fake):
     book_bot.maybe_handle_book(PHONE, "qty_2")           # ml ×2
     book_bot.maybe_handle_book(PHONE, "qty_1")           # en ×1 → done
     assert db.orders[code]["items"] == {"malayalam": 2, "english": 1}
-    assert db.orders[code]["grand_total"] == 715.0       # 400+200 + 115 courier (1500g)
+    assert db.orders[code]["grand_total"] == 775.0       # 400+200 + 175 courier (1500 g)
 
 
 @pytest.mark.unit
@@ -1447,9 +1447,9 @@ def test_add_books_to_order_charges_delta(fake, monkeypatch):
     order = _mk_pay_order(db, {"malayalam": 1})
     replies = book_bot._add_books_to_order(PHONE, order, {"english": 1})
     assert db.orders["R1"]["items"] == {"malayalam": 1, "english": 1}
-    assert float(db.orders["R1"]["grand_total"]) == 475.0
+    assert float(db.orders["R1"]["grand_total"]) == 500.0
     assert replies and "Added" in replies[0]
-    assert "200" in replies[0]                       # balance line 475-200
+    assert "300" in replies[0]                       # balance line 500-200
     assert db.sessions.get(PHONE, {}).get("needs_human") is not True
 
 
@@ -1573,7 +1573,7 @@ def test_handle_pay_adds_book_before_screenshot_loop(fake, monkeypatch):
     order = db.get_book_order("P1")
     book_bot._handle_pay(PHONE, "Easy English", order)
     assert db.orders["P1"]["items"] == {"malayalam": 1, "english": 1}
-    assert float(db.orders["P1"]["grand_total"]) == 475.0
+    assert float(db.orders["P1"]["grand_total"]) == 500.0
 
 
 # ── Anu intake: multi-book accumulation + idempotent confirm (Bug 1) ──────────

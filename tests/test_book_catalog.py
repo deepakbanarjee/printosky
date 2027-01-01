@@ -69,7 +69,8 @@ def test_totals_two_books_no_set_price():
     # Any 2 books → individual offer prices, no set discount.
     t = bc.compute_totals({"malayalam": 1, "english": 1})
     assert t["books_total"] == 400.0      # 200 + 200
-    assert t["grand_total"] == 475.0
+    # 1000 g -> 1 bracket (₹75) + 1 book riding along (₹25) = ₹100
+    assert t["grand_total"] == 500.0
     assert t["is_set"] is False
 
 
@@ -77,7 +78,8 @@ def test_totals_two_books_no_set_price():
 def test_totals_all_three_uses_set_price():
     t = bc.compute_totals({"malayalam": 1, "hindi": 1, "english": 1})
     assert t["books_total"] == 549.0      # set price, not 550
-    assert t["grand_total"] == 664.0   # 549 books + 115 courier (1250g, 1 extra slab)
+    # 1250 g -> 2 brackets (₹150) + 1 rider (₹25) = ₹175 courier
+    assert t["grand_total"] == 724.0
     assert t["is_set"] is True
 
 
@@ -85,21 +87,67 @@ def test_totals_all_three_uses_set_price():
 def test_totals_two_complete_sets():
     t = bc.compute_totals({"malayalam": 2, "hindi": 2, "english": 2})
     assert t["books_total"] == 1098.0     # 549 * 2
-    # 6 books -> 7% off courier: 195 * 0.93 = 181.35 -> 181
-    assert t["courier"] == 181.0
-    assert t["grand_total"] == 1279.0     # 1098 books + 181 discounted courier
+    # 2500 g -> 3 brackets (₹225) + 3 riders (₹75) = ₹300. Under 5 kg, so no
+    # discount: the bulk tiers are by weight now, not by copy count.
+    assert t["courier"] == 300.0
+    assert t["grand_total"] == 1398.0
     assert t["is_set"] is True
 
 
 @pytest.mark.unit
-def test_courier_bulk_discount_applies_at_5_books():
-    # 4 books: standard courier, no discount.
-    four = bc.compute_totals({"malayalam": 4})
-    assert four["courier"] == 155.0       # 2000g -> 75 + 2*40
+def test_courier_bulk_discount_tiers_are_by_weight():
+    """5% from 5 kg, 7.5% from 10 kg — on the courier charge only."""
+    ak = "aksharathelicham"                      # 450 g each
 
-    # 5 books: 7% off courier.
-    five = bc.compute_totals({"malayalam": 5})
-    assert five["courier"] == 181.0       # 2500g -> 195, minus 7% -> 181
+    # 11 copies = 4950 g: under 5 kg, no discount.
+    # 5 brackets (₹375) + 6 riders (₹150) = ₹525.
+    assert bc.courier_charge({ak: 11}) == 525.0
+
+    # 12 copies = 5400 g: 5% off. 6 brackets + 6 riders = ₹600 -> ₹570.
+    assert bc.courier_charge({ak: 12}) == 570.0
+
+    # 22 copies = 9900 g: still 5%. ₹1050 -> ₹998.
+    assert bc.courier_charge({ak: 22}) == 998.0
+
+    # 23 copies = 10350 g: 7.5%. ₹1125 -> ₹1041. The higher tier wins; the
+    # two are not compounded.
+    assert bc.courier_charge({ak: 23}) == 1041.0
+
+
+@pytest.mark.unit
+def test_courier_alternates_75_and_25_per_copy():
+    """The rule as it was given: a copy that opens a new 1 kg bracket costs
+    ₹75, a copy riding inside a bracket already paid for costs ₹25.
+
+    For Aksharathelicham (450 g) that is +₹75 on every odd copy and +₹25 on
+    every even one, which holds to 10 copies. It is written by weight, not by
+    copy number, so the 11th copy is ₹25 and not ₹75: 11 copies weigh 4950 g
+    and open no new bracket. That divergence is the point of expressing it by
+    weight — the courier bills the parcel, not the copy count.
+    """
+    ak = "aksharathelicham"
+    expected = {1: 75, 2: 100, 3: 175, 4: 200, 5: 275,
+                6: 300, 7: 375, 8: 400, 9: 475, 10: 500}
+    for copies, charge in expected.items():
+        assert bc.courier_charge({ak: copies}) == float(charge), f"{copies} copies"
+
+    # The 11th copy rides along; it does not open a bracket.
+    assert bc.courier_charge({ak: 11}) == 525.0
+
+
+@pytest.mark.unit
+def test_courier_india_post_premium_is_never_discounted():
+    """The premium is added after the discount, as it always was."""
+    ak = "aksharathelicham"
+    plain = bc.courier_charge({ak: 12})                              # 5% tier
+    posted = bc.courier_charge({ak: 12, bc.INDIA_POST_KEY: 1})
+    assert posted == plain + bc.INDIA_POST_PREMIUM
+
+
+@pytest.mark.unit
+def test_courier_floor_for_a_title_with_no_weight_on_record():
+    """An unknown key must not ride along for ₹25 — a parcel still costs ₹75."""
+    assert bc.courier_charge({"some_new_title": 1}) == 75.0
 
 
 @pytest.mark.unit
@@ -224,8 +272,8 @@ def test_divya_order_terms_customer_pays_courier_and_earns_commission():
     # Any normal customer, any channel: courier billed, Divya earns ₹50/book.
     t = bc.divya_order_terms("919947184088", {"malayalam": 1, "english": 1})
     assert t["books_total"] == 400.0
-    assert t["courier"] == 75.0
-    assert t["grand_total"] == 475.0
+    assert t["courier"] == 100.0           # 1000 g -> 1 bracket + 1 rider
+    assert t["grand_total"] == 500.0
     assert t["commission"] == 50.0        # 1 Malayalam book * ₹50
     assert t["pradeep_commission"] == 50.0 # 1 English book * ₹50
     assert t["via_divya"] is True

@@ -53,7 +53,7 @@ def test_order_is_active_before_any_payment_is_asked_for(monkeypatch):
     assert seen["status"] == 200
     assert seen["order_code"].startswith("XTR-")
     assert seen["booking"] == 300
-    assert row["grand_total"] == 865  # 3 x 250 + 75 + 40, computed here not sent
+    assert row["grand_total"] == 925  # 3 x 250 + 175 courier, computed here not sent
     assert row["status"] == "awaiting_payment"
     assert row["payment_collected_by"] == "pending"
     assert row["commission"] == 150
@@ -70,9 +70,9 @@ def test_details_are_checked_and_the_honeypot_is_dropped(monkeypatch):
 def test_india_post_adds_15_and_is_not_counted_as_a_book(monkeypatch):
     seen, row = _post(monkeypatch, {**GOOD, "ship_by": "india_post"})
     assert row["items"] == {"aksharathelicham": 3, "india_post": 1}
-    assert row["grand_total"] == 880
-    # 2 copies are 900 g: still inside the first kg
-    assert bc.courier_charge({"aksharathelicham": 2}) == 75
+    assert row["grand_total"] == 940        # 750 books + 175 courier + 15 premium
+    # 2 copies are 900 g: one 1 kg bracket (₹75) plus ₹25 for the second copy.
+    assert bc.courier_charge({"aksharathelicham": 2}) == 100
 
 
 def test_an_order_that_cannot_be_saved_alerts_instead_of_vanishing(monkeypatch):
