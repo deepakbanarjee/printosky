@@ -103,11 +103,15 @@ class ChatCaptureError(RuntimeError):
 def _client():
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not key:
+        # Store PCs keep the key in .env; on Vercel it is in the environment.
         try:
             from dotenv import dotenv_values
             key = (dotenv_values(".env") or {}).get("ANTHROPIC_API_KEY", "") or ""
-        except Exception:
-            pass
+        except Exception as exc:
+            # Not fatal on its own — the environment may still carry the key —
+            # but a .env that cannot be read is worth saying out loud, because
+            # the error it eventually causes names neither .env nor this.
+            logger.warning("chat_capture: could not read .env for the API key: %s", exc)
     if not key:
         raise ChatCaptureError("ANTHROPIC_API_KEY is not set, so chat screenshots "
                                "cannot be read. Enter the order by hand.")
