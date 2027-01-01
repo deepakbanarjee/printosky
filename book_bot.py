@@ -67,6 +67,9 @@ _AFFIRM = {
     "yes", "y", "ok", "okay", "confirm", "confirmed", "correct", "right",
     "sure", "ya", "yeah", "yep", "proceed", "done", "✓", "👍",
 }
+_THANKS = {"thanks", "thank you", "thankyou", "thx", "tnx", "🙏", "നന്ദി"}
+# The unpaid-order reminder tells customers to reply PAY for a fresh QR.
+_QR_WORDS = {"qr", "pay"}
 _NEGATE = {"no", "cancel", "wrong", "restart", "redo", "start over"}
 
 _QR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -89,13 +92,13 @@ ANU_TEMPLATE = (
     "Delivery: courier / office"
 )
 
-_BOOK_STEPS = {"book_select", "book_qty", "book_confirm_parsed", "book_name", "book_address", "book_dtdc",
+_BOOK_STEPS = {"book_select", "book_qty", "book_confirm_parsed", "book_name", "book_address",
                "book_phone", "book_summary", "book_pay", "book_edit",
-               "book_edit_name", "book_edit_address", "book_edit_dtdc",
-               "book_edit_phone", "post_order", "post_order_ask"}
-
-_DTDC_SKIP = {"no", "none", "skip", "nope", "any", "no preference", "don't know",
-              "dont know", "na", "n/a", "-", "--", "nil", "നോ", "ഇല്ല", "dtdc_skip"}
+               "book_edit_name", "book_edit_address",
+               "book_edit_phone", "post_order", "post_order_ask",
+               # Retired with the DTDC centre question. Still listed because a
+               # chat may be parked on one; see _after_dtdc_question.
+               "book_dtdc", "book_edit_dtdc"}
 
 # Selection list-row ids → the set of book keys they choose (one tap = multi-select).
 # One title on sale since 2027-01-01. The old bk_ml / bk_hi / bk_en / pair /
@@ -328,7 +331,7 @@ def _summary_text(order: dict) -> str:
 
 def _send_summary(phone: str, order: dict) -> None:
     _send_buttons(phone, _summary_text(order),
-                  [("ord_yes", "✅ ഉറപ്പിക്കൂ"), ("ord_edit", "✏️ മാറ്റം"), ("ord_no", "❌ റദ്ദാക്കൂ")])
+                  [("ord_yes", "✅ തുടരൂ"), ("ord_edit", "✏️ മാറ്റം"), ("ord_no", "❌ റദ്ദാക്കൂ")])
 
 
 def _send_edit_menu(phone: str) -> None:
@@ -338,7 +341,6 @@ def _send_edit_menu(phone: str) -> None:
             {"id": "ed_name",  "title": "👤 പേര് / Name"},
             {"id": "ed_books", "title": "📚 പുസ്തകം & എണ്ണം"},
             {"id": "ed_addr",  "title": "📍 വിലാസം / Address"},
-            {"id": "ed_dtdc",  "title": "🏢 DTDC center"},
             {"id": "ed_phone", "title": "📞 ഫോൺ നമ്പർ"},
         ],
         header="Edit order",
@@ -351,16 +353,45 @@ def _send_pay_buttons(phone: str) -> None:
         phone,
         "പണമടച്ച ശേഷം *സ്ക്രീൻഷോട്ട്* ഇവിടെ അയക്കൂ.\n"
         "After paying, *send a screenshot* here.\n\n"
+        "QR വീണ്ടും വേണമെങ്കിൽ *PAY* എന്ന് അയക്കൂ. / Reply *PAY* to get the QR again.\n\n"
         "പണമടയ്ക്കും മുമ്പ് എന്തെങ്കിലും മാറ്റണോ?",
         [("pay_edit", "✏️ മാറ്റം"), ("pay_cancel", "❌ റദ്ദാക്കൂ")],
     )
 
 
-def _payment_caption(order: dict) -> str:
-    totals = _order_totals(order)
+def _under_review_text(order: dict) -> str:
+    """For a customer who has already sent proof: nothing more is needed."""
+    code = order.get("order_code")
     return (
-        f"💳 *₹{totals['grand_total']:.0f} അടയ്ക്കൂ* — ഈ UPI QR സ്കാൻ ചെയ്യൂ.\n"
-        f"Pay *₹{totals['grand_total']:.0f}* by scanning this UPI QR.\n\n"
+        f"✅ *{code}* ന്റെ പേയ്മെന്റ് വിവരം ഞങ്ങൾക്ക് ലഭിച്ചിട്ടുണ്ട്. വീണ്ടും അയക്കേണ്ടതില്ല. "
+        "പരിശോധിച്ച ശേഷം ഇവിടെ അറിയിക്കും. 🙏\n"
+        f"We have your payment details for *{code}*. You don't need to send them "
+        "again. We'll message you here once it is checked.\n" + CONTACT_LINE
+    )
+
+
+def _amount_due(order: dict) -> float:
+    return _order_totals(order)["grand_total"] - _dbc.book_amount_paid(order["order_code"])
+
+
+def _resend_payment_qr(phone: str, order: dict) -> None:
+    """The customer asked for the QR again: send it for what is still owed."""
+    due = _amount_due(order)
+    if due <= 0:
+        _send_text(phone, _under_review_text(order))
+        return
+    if not _send_qr(phone, order, amount=due):
+        _send_text(phone, HANDOFF_TEXT)
+        return
+    _send_pay_buttons(phone)
+
+
+def _payment_caption(order: dict, amount: float | None = None) -> str:
+    if amount is None:
+        amount = _order_totals(order)["grand_total"]
+    return (
+        f"💳 *₹{amount:.0f} അടയ്ക്കൂ* — ഈ UPI QR സ്കാൻ ചെയ്യൂ.\n"
+        f"Pay *₹{amount:.0f}* by scanning this UPI QR.\n\n"
         f"ഓർഡർ / Order: {order.get('order_code')}\n\n"
         "പണമടച്ച ശേഷം പേയ്മെന്റ് സ്ക്രീൻഷോട്ട് ഇവിടെ അയക്കൂ. ഞങ്ങൾ വെരിഫൈ ചെയ്ത് ഓർഡർ ഉറപ്പിക്കും. 🙏\n"
         "After paying, send a screenshot of the confirmation here.\n\n"
@@ -423,7 +454,7 @@ def _send_qr(phone: str, order: dict, caption: str | None = None,
     try:
         from whatsapp_notify import send_file
         ok = send_file(phone, data, "image/png", filename,
-                       caption=caption or _payment_caption(order))
+                       caption=caption or _payment_caption(order, amount))
         if ok:
             try:
                 _dbc.log_message(phone, "outbound", "[UPI QR sent]", message_type="image")
@@ -558,18 +589,6 @@ def _is_valid_name(text: str) -> bool:
     return True
 
 
-def _send_dtdc_prompt(phone: str) -> None:
-    _send_buttons(
-        phone,
-        "📦 പുസ്തകങ്ങൾ *DTDC കൊറിയർ* വഴി അയക്കും.\n"
-        "⚠️ ഹോം ഡെലിവറി ഉറപ്പില്ല — നിങ്ങളുടെ DTDC ബ്രാഞ്ച് അനുസരിച്ചാണ്.\n\n"
-        "*ഇഷ്ടമുള്ള DTDC സെന്റർ* ഉണ്ടോ (ഉദാ: *DTDC Kozhikode City*)? "
-        "ഉണ്ടെങ്കിൽ ടൈപ്പ് ചെയ്യൂ. ഇല്ലെങ്കിൽ *Skip* ടാപ്പ് ചെയ്യൂ.\n"
-        "Type a preferred DTDC center, or tap Skip.",
-        [("dtdc_skip", "⏭️ വേണ്ട")],
-    )
-
-
 def _begin_counting(phone: str, order_code: str, keys: list, editing: bool) -> None:
     """Initialise the per-book quantity queue and ask for the first book."""
     items = {k: 0 for k in keys}
@@ -623,8 +642,10 @@ def _start(phone: str, name: str | None, force_new: bool = False) -> list[str]:
         _dbc.update_book_order(code, items={}, flow_cursor={}, status="collecting",
                                books_total=0, courier=0, grand_total=0,
                                address=None, contact_phone=None, payment_proof_url=None)
-    elif active and active.get("status") in ("awaiting_payment", "payment_review",
-                                             "partially_paid"):
+    elif active and active.get("status") == "payment_review":
+        return [_under_review_text(active) +
+                "\n\nപുതിയ ഓർഡറിന് *NEW* എന്ന് അയക്കൂ. / Reply *NEW* for another order."]
+    elif active and active.get("status") in ("awaiting_payment", "partially_paid"):
         # Do NOT wipe an order the customer already confirmed (and may have paid) —
         # re-typing "books" must not destroy items/address. Point them at payment
         # or an explicit fresh start.
@@ -678,7 +699,7 @@ def start_order(phone: str, name: str | None = None) -> list[str]:
 _RESUME_SENDERS = {
     "book_name":    lambda phone: _send_text(phone, _name_prompt()),
     "book_address": lambda phone: _send_text(phone, _address_prompt()),
-    "book_dtdc":    _send_dtdc_prompt,
+    "book_dtdc":    lambda phone: _ask_contact_phone(phone),
     "book_phone":   _send_phone_buttons,
 }
 
@@ -1055,14 +1076,13 @@ def _handle_name(phone: str, text: str, order: dict) -> list[str]:
     # in one line at the name prompt. Don't discard it and then interrogate them
     # field-by-field (the "we keep asking for the PIN they already gave" bug):
     # capture name + address in one shot, echo both back, and skip straight to
-    # the courier step. The final summary is the confirm-back for any mis-parse.
+    # the phone step. The final summary is the confirm-back for any mis-parse.
     rec = _capture_frontloaded_order(name)
     if rec:
         _dbc.update_book_order(order["order_code"],
                                name=rec["name"], address=rec["address"])
-        _dbc.save_session(DB, phone, step="book_dtdc")
         _send_text(phone, _address_captured_ack(rec["name"], rec["address"]))
-        _send_dtdc_prompt(phone)
+        _ask_contact_phone(phone)
         return []
     if not _is_valid_name(name):
         _send_text(phone, _name_prompt())
@@ -1088,17 +1108,18 @@ def _handle_address(phone: str, text: str, order: dict) -> list[str]:
                           "_ഉദാ / e.g.: House name, Place, District - 680001_")
         return []
     _dbc.update_book_order(order["order_code"], address=address)
-    _dbc.save_session(DB, phone, step="book_dtdc")
-    _send_dtdc_prompt(phone)
+    _ask_contact_phone(phone)
     return []
 
 
-def _handle_dtdc(phone: str, text: str, order: dict) -> list[str]:
-    t = (text or "").strip()
-    dtdc = None if (t.lower() in _DTDC_SKIP or len(t) < 2) else t
-    _dbc.update_book_order(order["order_code"], dtdc_center=dtdc)
+def _ask_contact_phone(phone: str) -> None:
     _dbc.save_session(DB, phone, step="book_phone")
     _send_phone_buttons(phone)
+
+
+def _after_dtdc_question(phone: str, text: str, order: dict) -> list[str]:
+    """A chat left on the retired DTDC question: take any reply and move on."""
+    _ask_contact_phone(phone)
     return []
 
 
@@ -1172,10 +1193,6 @@ def _handle_edit(phone: str, text: str, order: dict) -> list[str]:
         _send_text(phone, "📍 *പുതിയ വിലാസം* ടൈപ്പ് ചെയ്യൂ (PIN കോഡ് സഹിതം).\n"
                           "Type the new delivery address (incl. PIN).")
         return []
-    if t == "ed_dtdc" or "dtdc" in t or "center" in t or "centre" in t:
-        _dbc.save_session(DB, phone, step="book_edit_dtdc")
-        _send_dtdc_prompt(phone)
-        return []
     if t == "ed_phone" or "phone" in t or "number" in t:
         _dbc.save_session(DB, phone, step="book_edit_phone")
         _send_phone_buttons(phone)
@@ -1216,12 +1233,10 @@ def _handle_edit_address(phone: str, text: str, order: dict) -> list[str]:
     return []
 
 
-def _handle_edit_dtdc(phone: str, text: str, order: dict) -> list[str]:
-    t = (text or "").strip()
-    dtdc = None if (t.lower() in _DTDC_SKIP or len(t) < 2) else t
-    _dbc.update_book_order(order["order_code"], dtdc_center=dtdc)
+def _after_edit_dtdc_question(phone: str, text: str, order: dict) -> list[str]:
+    """As _after_dtdc_question, for one opened from the edit menu."""
     _dbc.save_session(DB, phone, step="book_summary")
-    _send_summary(phone, _dbc.get_book_order(order["order_code"]))
+    _send_summary(phone, order)
     return []
 
 
@@ -1306,6 +1321,9 @@ def _balance_reply(order: dict) -> str:
     grand = float(order.get("grand_total") or 0)
     paid = float(order.get("amount_paid") or 0)
     bal = grand - paid
+    if order.get("status") == "payment_review":
+        # "Balance ₹325" alone would read as a demand to someone who has paid.
+        return (f"🧾 *{code}* — ആകെ / Total ₹{grand:.0f}.\n" + _under_review_text(order))
     return (f"🧾 *{code}* — ആകെ ₹{grand:.0f} · അടച്ചത് ₹{paid:.0f} · ബാക്കി ₹{bal:.0f}.\n"
             f"Total ₹{grand:.0f} · paid ₹{paid:.0f} · balance ₹{bal:.0f}. 🙏")
 
@@ -1432,17 +1450,26 @@ def resolve_stuck_message(phone: str, text: str, order: dict) -> list[str] | Non
 def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
     code = order["order_code"]
     t = (text or "").strip().lower()
-    if t == "qr":
-        _send_qr(phone, order)
-        _send_pay_buttons(phone)
+    if t in _QR_WORDS:
+        _resend_payment_qr(phone, order)
         return []
-    if t == "pay_edit" or t == "ord_edit" or "edit" in t:
+    # Once money has been sent, changing or cancelling the order is a person's job.
+    money_sent = order.get("status") in ("payment_review", "partially_paid")
+    if money_sent and (t in ("pay_edit", "ord_edit", "edit", "pay_cancel")
+                       or "cancel" in t):
+        want = "cancel" if "cancel" in t else "change"
+        for r in _escalate_to_human(phone, order, f"wants to {want} the order after paying"):
+            _send_text(phone, r)
+        return []
+    # Whole words only: "credited" contains "edit".
+    if t in ("pay_edit", "ord_edit") or re.search(r"\bedit\b", t):
         # Re-open the order for editing before payment.
         _dbc.update_book_order(code, status="collecting")
         _dbc.save_session(DB, phone, step="book_edit")
         _send_edit_menu(phone)
         return []
-    if t == "pay_cancel" or "cancel" in t or t in _NEGATE:
+    # Not "no": that answers "anything to change before you pay?".
+    if t == "pay_cancel" or "cancel" in t or t in _NEGATE - {"no"}:
         _dbc.update_book_order(code, status="cancelled")
         try:
             _dbc.clear_session(DB, phone)
@@ -1472,6 +1499,11 @@ def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
                    f"We're confirming it now for *{code}* — you'll get an update during working hours.\n"
                    + CONTACT_LINE)
         return []
+    if order.get("status") == "payment_review" and t in _AFFIRM | _THANKS | {"ord_yes"}:
+        return []           # "ok" after "we're checking it" needs no answer
+    if t == "ord_yes":      # the summary's button tapped a second time
+        _send_pay_buttons(phone)
+        return []
     # Before looping the screenshot prompt, try to understand what they said
     # (add a book, ask the balance, or escalate to a human).
     resolved = resolve_stuck_message(phone, text, order)
@@ -1479,9 +1511,11 @@ def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
         for r in resolved:
             _send_text(phone, r)
         return resolved
-    _send_text(phone, "UPI പേയ്മെന്റ് പൂർത്തിയാക്കി, സ്ഥിരീകരണത്തിന്റെ *സ്ക്രീൻഷോട്ട്* "
-                      "ഇവിടെ അയക്കൂ. 🙏\n"
-                      "Please complete the UPI payment and send a screenshot here.")
+    if order.get("status") == "payment_review":
+        # They have sent their proof. Asking for it again is the loop customers
+        # got stuck in.
+        _send_text(phone, _under_review_text(order))
+        return []
     _send_pay_buttons(phone)
     return []
 
@@ -1716,6 +1750,11 @@ def maybe_handle_book(phone: str, text: str, name: str | None = None) -> list[st
             track = _maybe_tracking_reply(phone, text)
             if track is not None:
                 return track
+        if (text or "").strip().lower() in _QR_WORDS and not _in_print_flow(session):
+            owed = _dbc.get_active_book_order(phone)
+            if owed and owed.get("status") in ("awaiting_payment", "partially_paid"):
+                _resend_payment_qr(phone, owed)
+                return []
         # Somebody who just tapped an ad belongs to the ad, not to us. This runs
         # above the front door in api/index._handle_text, and is_book_trigger
         # matches "book" anywhere in the sentence — so on 19 Sep 2026 a print-ad
@@ -1754,13 +1793,13 @@ def maybe_handle_book(phone: str, text: str, name: str | None = None) -> list[st
         "book_qty":          _handle_qty,
         "book_name":         _handle_name,
         "book_address":      _handle_address,
-        "book_dtdc":         _handle_dtdc,
+        "book_dtdc":         _after_dtdc_question,
         "book_phone":        _handle_phone,
         "book_summary":      _handle_summary,
         "book_edit":         _handle_edit,
         "book_edit_name":    _handle_edit_name,
         "book_edit_address": _handle_edit_address,
-        "book_edit_dtdc":    _handle_edit_dtdc,
+        "book_edit_dtdc":    _after_edit_dtdc_question,
         "book_edit_phone":   _handle_edit_phone,
         "book_pay":          _handle_pay,
         "book_confirm_parsed": _handle_parsed_confirm,
