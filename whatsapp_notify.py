@@ -2,7 +2,13 @@
 PRINTOSKY WHATSAPP NOTIFIER
 ============================
 Sends WhatsApp messages via Meta WhatsApp Cloud API.
-Number: 9446903907 (registered as WABA number in Meta Business Manager)
+
+Sender: 919495706405 — the WABA number registered in Meta Business Manager,
+addressed here by its META_PHONE_NUMBER_ID. Because it is bound to the Cloud
+API it is not a handset number and never appears as a conversation partner:
+messages cannot be sent to it from itself, so it is not a usable alert target.
+9446903907 is a shop contact number, NOT the WABA number, whatever this
+docstring said before 2027-01-01.
 
 Meta Cloud API:
   POST https://graph.facebook.com/v18.0/{META_PHONE_NUMBER_ID}/messages
