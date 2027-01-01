@@ -173,8 +173,7 @@ WEB_ORDER = (
     "Name: Priya Krishnan\n"
     "Phone: 9876543210\n"
     "Address: 12 MG Road, Thrissur 680001\n"
-    "Aksharamrutham: 2\n"
-    "Vidyamrut: 1\n"
+    "Aksharathelicham: 2\n"
     "Delivery: courier\n"
 )
 
@@ -196,7 +195,7 @@ def test_website_order_ingested_without_reasking(fake):
     assert res == []                                    # handled in one shot
     code = _code(db)
     o = db.orders[code]
-    assert o["items"] == {"malayalam": 2, "hindi": 1}   # parsed + alias-mapped
+    assert o["items"] == {"aksharathelicham": 2}        # parsed + alias-mapped
     assert o["source"] == "website"                     # tagged distinct from chat orders
     assert o["name"] == "Priya Krishnan"
     assert o["address"] == "12 MG Road, Thrissur 680001"
@@ -236,7 +235,7 @@ def test_website_order_ingested_during_staff_hold(fake):
     res = book_bot.maybe_handle_book(PHONE, WEB_ORDER)
     assert res == []                                     # ingested, not dropped
     code = _code(db)
-    assert db.orders[code]["items"] == {"malayalam": 2, "hindi": 1}
+    assert db.orders[code]["items"] == {"aksharathelicham": 2}
     assert db.orders[code]["courier"] > 0                # totals computed
     assert db.sessions[PHONE]["step"] == "book_summary"  # hold released into order flow
 
@@ -421,66 +420,72 @@ def test_no_trigger_when_mid_print(fake):
     assert book_bot.maybe_handle_book(PHONE, "book") is None
 
 
-# ── selection list offers combos ──────────────────────────────────────────────
+# ── one title on sale ──────────────────────────────────────────────
 
 @pytest.mark.unit
-def test_typed_malayalam_title_all_advances(fake):
-    # Confused customer SENDS the Malayalam option as text (typed/echoed the
-    # visible title) instead of tapping the list row. Must still advance.
+def test_typing_the_title_on_sale_advances(fake):
+    """A customer who types the visible title instead of tapping the row must
+    still get through."""
+    db, sent = fake
+    book_bot.maybe_handle_book(PHONE, "book")
+    book_bot.maybe_handle_book(PHONE, "അക്ഷരത്തെളിച്ചം")
+    assert db.sessions[PHONE]["step"] == "book_qty"
+    assert db.orders[_code(db)]["flow_cursor"]["current"] == "aksharathelicham"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("typed", ["അക്ഷരാമൃതം", "Aksharamrutham",
+                                   "മലയാളം + ഹിന്ദി", "Easy English"])
+def test_a_withdrawn_title_is_refused_and_named_as_withdrawn(fake, typed):
+    """Never quietly swap in the new edition: it is a different book at a
+    different price. Say it is withdrawn and show what is on sale."""
+    db, sent = fake
+    book_bot.maybe_handle_book(PHONE, "book")
+    book_bot.maybe_handle_book(PHONE, typed)
+    assert db.sessions[PHONE]["step"] == "book_select"        # did NOT advance
+    assert (db.orders[_code(db)].get("items") or {}) == {}    # nothing added
+    assert any("no longer available" in m for m in sent["text"])
+
+
+@pytest.mark.unit
+def test_the_old_set_title_does_not_advance(fake):
+    """The ₹549 set of three is gone. Typing its row title must not put the
+    one remaining book into the cart on the customer's behalf."""
     db, sent = fake
     book_bot.maybe_handle_book(PHONE, "book")
     book_bot.maybe_handle_book(PHONE, "മൂന്നും (Set)")
-    assert db.sessions[PHONE]["step"] == "book_qty"
+    assert db.sessions[PHONE]["step"] == "book_select"
+    assert (db.orders[_code(db)].get("items") or {}) == {}
 
 
 @pytest.mark.unit
-def test_typed_malayalam_title_single_advances(fake):
-    db, sent = fake
-    book_bot.maybe_handle_book(PHONE, "book")
-    book_bot.maybe_handle_book(PHONE, "അക്ഷരാമൃതം")
-    assert db.sessions[PHONE]["step"] == "book_qty"
-
-
-@pytest.mark.unit
-def test_typed_malayalam_title_combo_advances(fake):
-    db, sent = fake
-    book_bot.maybe_handle_book(PHONE, "book")
-    book_bot.maybe_handle_book(PHONE, "മലയാളം + ഹിന്ദി")
-    assert db.sessions[PHONE]["step"] == "book_qty"
-    order = db.orders[_code(db)]
-    assert set((order.get("items") or {}).keys()) == {"malayalam", "hindi"}
-
-
-@pytest.mark.unit
-def test_select_list_has_combo_rows(fake):
+def test_select_list_offers_only_the_title_on_sale(fake):
     db, sent = fake
     book_bot.maybe_handle_book(PHONE, "book")
     assert db.sessions[PHONE]["step"] == "book_select"
-    assert sent["list"][-1] == ["bk_ml", "bk_hi", "bk_en",
-                                "bk_ml_hi", "bk_ml_en", "bk_hi_en", "bk_all"]
+    assert sent["list"][-1] == ["bk_ak"]
 
 
 # ── happy path: all 3 in one tap, count each ──────────────────────────────────
 
 @pytest.mark.integration
-def test_all_three_one_tap_then_count_each(fake):
+def test_a_stale_list_row_from_before_the_change_still_works(fake):
+    """Someone can still be holding a list message sent before 2027-01-01 and
+    tap bk_all. It must resolve to the edition on sale, not die on an id that
+    no longer exists."""
     db, sent = fake
     book_bot.maybe_handle_book(PHONE, "book")
     code = _code(db)
 
-    book_bot.maybe_handle_book(PHONE, "bk_all")          # one tap → all 3
+    book_bot.maybe_handle_book(PHONE, "bk_all")          # stale id
     assert db.sessions[PHONE]["step"] == "book_qty"
-    assert db.orders[code]["flow_cursor"]["current"] == "malayalam"
-    assert db.orders[code]["flow_cursor"]["queue"] == ["hindi", "english"]
+    assert db.orders[code]["flow_cursor"]["current"] == "aksharathelicham"
+    assert db.orders[code]["flow_cursor"]["queue"] == []
 
-    book_bot.maybe_handle_book(PHONE, "qty_1")           # malayalam
-    assert db.orders[code]["flow_cursor"]["current"] == "hindi"
-    book_bot.maybe_handle_book(PHONE, "qty_1")           # hindi
-    assert db.orders[code]["flow_cursor"]["current"] == "english"
-    book_bot.maybe_handle_book(PHONE, "qty_1")           # english → done
+    book_bot.maybe_handle_book(PHONE, "qty_1")           # → done
     assert db.sessions[PHONE]["step"] == "book_name"
-    assert db.orders[code]["items"] == {"malayalam": 1, "hindi": 1, "english": 1}
-    assert db.orders[code]["grand_total"] == 724.0       # 549 set + 175 courier (1250 g)
+    assert db.orders[code]["items"] == {"aksharathelicham": 1}
+    assert db.orders[code]["grand_total"] == 325.0       # 250 + 75 courier (450 g)
 
     book_bot.maybe_handle_book(PHONE, "Priya Krishnan")  # book_name step
     assert db.sessions[PHONE]["step"] == "book_address"
@@ -517,20 +522,18 @@ def test_divya_self_order_via_chat_is_courier_free_at_qty_step(fake):
     db, sent = fake
     book_bot.maybe_handle_book(bc.DIVYA_PHONE, "book")
     code = _code(db)
-    book_bot.maybe_handle_book(bc.DIVYA_PHONE, "bk_all")
-    book_bot.maybe_handle_book(bc.DIVYA_PHONE, "qty_1")
-    book_bot.maybe_handle_book(bc.DIVYA_PHONE, "qty_1")
+    book_bot.maybe_handle_book(bc.DIVYA_PHONE, "bk_ak")
     book_bot.maybe_handle_book(bc.DIVYA_PHONE, "qty_1")   # done counting
     order = db.orders[code]
     assert order["courier"] == 0.0
-    assert order["grand_total"] == order["books_total"] == 549.0
+    assert order["grand_total"] == order["books_total"] == 250.0
 
     # The summary/payment screens shown to her must reflect the same exemption,
     # not just the stored row (this is what she actually sees and is asked to pay).
     summary = book_bot._summary_text(db.orders[code])
     caption = book_bot._payment_caption(db.orders[code])
-    assert "₹549" in summary and "₹0" in summary
-    assert "₹549" in caption
+    assert "₹250" in summary and "₹0" in summary
+    assert "₹250" in caption
 
 
 @pytest.mark.integration
@@ -555,27 +558,38 @@ def test_divya_self_order_via_website_template_is_courier_free(fake):
 
 
 @pytest.mark.integration
-def test_pair_one_tap(fake):
+def test_two_copies_in_one_tap(fake):
     db, sent = fake
     book_bot.maybe_handle_book(PHONE, "book")
     code = _code(db)
-    book_bot.maybe_handle_book(PHONE, "bk_ml_en")        # Malayalam + English
-    assert db.orders[code]["flow_cursor"]["current"] == "malayalam"
-    assert db.orders[code]["flow_cursor"]["queue"] == ["english"]
-    book_bot.maybe_handle_book(PHONE, "qty_2")           # ml ×2
-    book_bot.maybe_handle_book(PHONE, "qty_1")           # en ×1 → done
-    assert db.orders[code]["items"] == {"malayalam": 2, "english": 1}
-    assert db.orders[code]["grand_total"] == 775.0       # 400+200 + 175 courier (1500 g)
+    book_bot.maybe_handle_book(PHONE, "bk_ak")
+    assert db.orders[code]["flow_cursor"]["current"] == "aksharathelicham"
+    assert db.orders[code]["flow_cursor"]["queue"] == []
+    book_bot.maybe_handle_book(PHONE, "qty_2")           # ×2 → done
+    assert db.orders[code]["items"] == {"aksharathelicham": 2}
+    # 900 g: one 1 kg bracket (₹75) + ₹25 for the second copy riding along.
+    assert db.orders[code]["grand_total"] == 600.0       # 500 books + 100 courier
 
 
 @pytest.mark.unit
-def test_typed_multi_select_fallback(fake):
+def test_typed_multi_select_no_longer_resolves(fake):
+    """"1,3" meant Malayalam + English. Both are withdrawn, so it must select
+    nothing rather than fall through to the one title left."""
     db, sent = fake
     book_bot.maybe_handle_book(PHONE, "book")
     code = _code(db)
-    book_bot.maybe_handle_book(PHONE, "1,3")             # typed → ml + en
-    assert db.orders[code]["flow_cursor"]["current"] == "malayalam"
-    assert db.orders[code]["flow_cursor"]["queue"] == ["english"]
+    book_bot.maybe_handle_book(PHONE, "1,3")
+    assert db.sessions[PHONE]["step"] == "book_select"
+    assert (db.orders[code].get("items") or {}) == {}
+
+
+@pytest.mark.unit
+def test_typed_single_pick_still_resolves(fake):
+    db, sent = fake
+    book_bot.maybe_handle_book(PHONE, "book")
+    code = _code(db)
+    book_bot.maybe_handle_book(PHONE, "1")
+    assert db.orders[code]["flow_cursor"]["current"] == "aksharathelicham"
 
 
 # ── edit at summary ───────────────────────────────────────────────────────────
@@ -633,10 +647,10 @@ def test_edit_books_returns_to_summary(fake):
     assert db.sessions[PHONE]["step"] == "book_select"
     assert db.orders[code]["flow_cursor"].get("editing") is True
 
-    book_bot.maybe_handle_book(PHONE, "bk_hi")            # re-pick a different book
+    book_bot.maybe_handle_book(PHONE, "bk_ak")            # re-pick
     book_bot.maybe_handle_book(PHONE, "qty_2")           # done counting → editing → summary
     assert db.sessions[PHONE]["step"] == "book_summary"  # NOT back through address/phone
-    assert db.orders[code]["items"] == {"hindi": 2}
+    assert db.orders[code]["items"] == {"aksharathelicham": 2}
     assert db.orders[code]["address"] == ADDR            # address preserved
 
 
@@ -1090,8 +1104,7 @@ def test_start_order_public_wrapper_sends_select_list(fake):
     res = book_bot.start_order(PHONE)
     assert res == []                              # nothing to relay on a fresh start
     assert db.sessions[PHONE]["step"] == "book_select"
-    assert sent["list"][-1] == ["bk_ml", "bk_hi", "bk_en",
-                                "bk_ml_hi", "bk_ml_en", "bk_hi_en", "bk_all"]
+    assert sent["list"][-1] == ["bk_ak"]
 
 
 @pytest.mark.unit
@@ -1125,8 +1138,7 @@ def test_resume_empty_cart_resends_catalog(fake):
     code = _seed_collecting(db, step="book_select", items={})
     res = book_bot.resume_order(PHONE)
     assert res == []
-    assert sent["list"][-1] == ["bk_ml", "bk_hi", "bk_en",
-                                "bk_ml_hi", "bk_ml_en", "bk_hi_en", "bk_all"]
+    assert sent["list"][-1] == ["bk_ak"]
     assert db.orders[code]["items"] == {}          # nothing to wipe, nothing lost
 
 
@@ -1184,21 +1196,22 @@ def test_resume_no_cart_starts_fresh(fake):
     db, sent = fake
     res = book_bot.resume_order(PHONE)
     assert res == []
-    assert sent["list"][-1][0] == "bk_ml"          # opening catalog sent
+    assert sent["list"][-1][0] == "bk_ak"          # opening catalog sent
     assert db.sessions[PHONE]["step"] == "book_select"
 
 
 @pytest.mark.unit
-def test_opening_list_is_trilingual(monkeypatch):
+def test_opening_list_is_bilingual(monkeypatch):
+    """Devanagari went with Vidyamrut. The one title on sale is Malayalam, so
+    the opening list is Malayalam + English and must name the book in both."""
     bodies = []
     monkeypatch.setattr(book_bot, "_send_list",
                         lambda phone, body, btn, rows, header=None, section_title="": bodies.append(body))
     book_bot._send_select_list(PHONE)
     body = bodies[-1]
     assert _ML.search(body), "opening list must contain Malayalam"
-    assert "हिंदी" in body, "opening list must name Hindi in Devanagari"
-    assert _HI.search(body)
-    assert "English" in body
+    assert "അക്ഷരത്തെളിച്ചം" in body, "must name the book in Malayalam"
+    assert "Aksharathelicham" in body, "must name the book in English"
 
 
 @pytest.mark.unit

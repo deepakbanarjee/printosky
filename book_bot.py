@@ -98,14 +98,19 @@ _DTDC_SKIP = {"no", "none", "skip", "nope", "any", "no preference", "don't know"
               "dont know", "na", "n/a", "-", "--", "nil", "നോ", "ഇല്ല", "dtdc_skip"}
 
 # Selection list-row ids → the set of book keys they choose (one tap = multi-select).
+# One title on sale since 2027-01-01. The old bk_ml / bk_hi / bk_en / pair /
+# set ids are gone from the menu, but a customer can still be holding a list
+# message sent before the change, so they are kept here and resolve to the new
+# edition rather than dying on an unknown id.
 _SELECT_IDS = {
-    "bk_ml":     ["malayalam"],
-    "bk_hi":     ["hindi"],
-    "bk_en":     ["english"],
-    "bk_ml_hi":  ["malayalam", "hindi"],
-    "bk_ml_en":  ["malayalam", "english"],
-    "bk_hi_en":  ["hindi", "english"],
-    "bk_all":    ["malayalam", "hindi", "english"],
+    "bk_ak":     ["aksharathelicham"],
+    "bk_ml":     ["aksharathelicham"],
+    "bk_hi":     ["aksharathelicham"],
+    "bk_en":     ["aksharathelicham"],
+    "bk_ml_hi":  ["aksharathelicham"],
+    "bk_ml_en":  ["aksharathelicham"],
+    "bk_hi_en":  ["aksharathelicham"],
+    "bk_all":    ["aksharathelicham"],
 }
 _QTY_IDS = {"qty_1": 1, "qty_2": 2, "qty_3": 3}
 
@@ -224,25 +229,19 @@ def _parse_choice(text: str) -> list[str] | None:
     t = (text or "").strip().lower()
     if t in _SELECT_IDS:
         return list(_SELECT_IDS[t])
-    keys = bc.parse_selection(text)   # handles "1", "1,3", "all", "set", "4"
+    keys = bc.parse_selection(text)   # handles "1", "all", "set"
     if keys:
         return keys
-    # "All three" by its visible title ("മൂന്നും (Set)") or words.
-    if ("മൂന്ന" in t or "എല്ലാ" in t or "(set)" in t
-            or "all three" in t or "all 3" in t):
-        return list(bc.BOOK_KEYS)
-    # Collect every language named in the text — English keyword OR Malayalam
-    # title — in canonical order, so a combo title like "മലയാളം + ഹിന്ദി" resolves
-    # to both books, not just the first match. (Short Malayalam roots avoid
-    # trailing-glyph Unicode variance.)
-    langs: list[str] = []
-    if "akshara" in t or "malayalam" in t or "അക്ഷര" in t or "മലയാള" in t:
-        langs.append("malayalam")
-    if "vidya" in t or "hindi" in t or "വിദ്യ" in t or "ഹിന്ദ" in t:
-        langs.append("hindi")
-    if "english" in t or "ഇംഗ്ല" in t:
-        langs.append("english")
-    return langs or None
+    # A withdrawn title must not resolve to the new edition: that would put a
+    # different book at a different price into the cart on the customer's
+    # behalf. Return nothing, and let the caller show the menu instead.
+    if bc.names_a_withdrawn_title(t):
+        return None
+    # The title on sale, named in either script. "akshara" alone is enough:
+    # the withdrawn "Aksharamrutham" is caught above, so it cannot land here.
+    if "akshara" in t or "thelich" in t or "അക്ഷര" in t or "തെളി" in t:
+        return ["aksharathelicham"]
+    return None
 
 
 def _parse_qty(text: str):
@@ -256,28 +255,17 @@ def _parse_qty(text: str):
 
 def _send_select_list(phone: str, edit: bool = False) -> None:
     b = bc.BOOKS
-    p = {k: b[k]["price"] for k in ("malayalam", "hindi", "english")}
     rows = [
-        {"id": "bk_ml", "title": "അക്ഷരാമൃതം", "description": f"മലയാളം പുസ്തകം · ₹{p['malayalam']:.0f}"},
-        {"id": "bk_hi", "title": "Vidyamrut",   "description": f"ഹിന്ദി പുസ്തകം · ₹{p['hindi']:.0f}"},
-        {"id": "bk_en", "title": "Easy English", "description": f"ഇംഗ്ലീഷ് പുസ്തകം · ₹{p['english']:.0f}"},
-        {"id": "bk_ml_hi", "title": "മലയാളം + ഹിന്ദി",
-         "description": f"അക്ഷരാമൃതം + Vidyamrut · ₹{p['malayalam'] + p['hindi']:.0f}"},
-        {"id": "bk_ml_en", "title": "മലയാളം + ഇംഗ്ലീഷ്",
-         "description": f"അക്ഷരാമൃതം + Easy English · ₹{p['malayalam'] + p['english']:.0f}"},
-        {"id": "bk_hi_en", "title": "ഹിന്ദി + ഇംഗ്ലീഷ്",
-         "description": f"Vidyamrut + Easy English · ₹{p['hindi'] + p['english']:.0f}"},
-        {"id": "bk_all", "title": "മൂന്നും (Set)",
-         "description": f"എല്ലാം · ₹{bc.SET_PRICE} (ഓരോന്നും 1 വീതം)"},
+        {"id": "bk_ak", "title": b["aksharathelicham"]["label"].split(" (")[0],
+         "description": f"മലയാളം പുസ്തകം · ₹{b['aksharathelicham']['price']:.0f}"},
     ]
     if edit:
-        body = ("പുസ്തകം വീണ്ടും തിരഞ്ഞെടുക്കുക (ഒന്ന്, ജോഡി, അല്ലെങ്കിൽ മൂന്നും).\n"
-                "Pick your books again (single, a pair, or all three).")
+        body = ("എണ്ണം വീണ്ടും തിരഞ്ഞെടുക്കാൻ താഴെ ടാപ്പ് ചെയ്യൂ.\n"
+                "Tap below to choose your copies again.")
     else:
         body = ("📚 *Books*\n"
-                "മലയാളം, English & हिंदी ഭാഷകളുടെ അടിസ്ഥാനം ഉറപ്പാക്കുന്നതിനായി ഇതാ 3 പുസ്തകങ്ങൾ.\n\n"
-                "വേണ്ട പുസ്തകം തിരഞ്ഞെടുക്കുക (ഒന്ന്, രണ്ട് അല്ലെങ്കിൽ മൂന്നും).\n"
-                "Pick the books you want (one, two, or all three).\n\n"
+                "*അക്ഷരത്തെളിച്ചം* — പുതിയ പതിപ്പ്.\n"
+                "*Aksharathelicham* — the new edition.\n\n"
                 "_+ ഭാരം അനുസരിച്ച് കൊറിയർ ചാർജ് (₹75 മുതൽ)._")
     _send_list(phone, body, "📚 തിരഞ്ഞെടുക്കൂ", rows, header="Books")
 
@@ -579,14 +567,22 @@ BOOKS_PAUSED_REPLY = (
 )
 
 
+WITHDRAWN_TITLE_REPLY = (
+    "ആ പുസ്തകം ഇപ്പോൾ ലഭ്യമല്ല. പകരം പുതിയ പതിപ്പ് *അക്ഷരത്തെളിച്ചം* ലഭ്യമാണ്.\n"
+    "That title is no longer available. The new edition, *Aksharathelicham*, "
+    "has taken its place."
+)
+
+
 def books_paused() -> bool:
     """True unless BOOKS_SALE_PAUSED is set to an off value (Vercel env).
 
-    Default is PAUSED since 31 Dec 2026: WhatsApp book buying is on hold and
-    orders are to go through the web form. Set BOOKS_SALE_PAUSED=0 to sell on
-    WhatsApp again.
+    Paused 31 Dec 2026 while the catalogue still offered three withdrawn
+    titles. Selling resumed 1 Jan 2027 with Aksharathelicham, the new edition,
+    so the default is OPEN. Set BOOKS_SALE_PAUSED=1 to put WhatsApp book
+    buying back on hold and send people to the web form.
     """
-    return os.environ.get("BOOKS_SALE_PAUSED", "1").strip().lower() in (
+    return os.environ.get("BOOKS_SALE_PAUSED", "0").strip().lower() in (
         "1", "true", "yes", "on")
 
 
@@ -828,6 +824,11 @@ def _handle_parsed_confirm(phone: str, text: str, order: dict) -> list[str]:
 def _handle_select(phone: str, text: str, order: dict) -> list[str]:
     keys = _parse_choice(text)
     if not keys:
+        # Say plainly that a withdrawn title is withdrawn. Re-sending the menu
+        # on its own reads as the message not having been understood, and the
+        # customer asks again for a book that will never come.
+        if bc.names_a_withdrawn_title(text):
+            _send_text(phone, WITHDRAWN_TITLE_REPLY)
         _send_select_list(phone)
         return []
     editing = bool((order.get("flow_cursor") or {}).get("editing"))

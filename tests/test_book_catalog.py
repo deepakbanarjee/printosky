@@ -9,21 +9,74 @@ import book_catalog as bc
 
 @pytest.mark.unit
 @pytest.mark.parametrize("text,expected", [
-    ("1", ["malayalam"]),
-    ("2", ["hindi"]),
-    ("3", ["english"]),
-    ("1,3", ["malayalam", "english"]),
-    ("1 3", ["malayalam", "english"]),
-    ("3, 1", ["malayalam", "english"]),      # canonical order regardless of input order
-    ("1,2,3", ["malayalam", "hindi", "english"]),
-    ("4", ["malayalam", "hindi", "english"]),
-    ("all", ["malayalam", "hindi", "english"]),
-    ("ALL", ["malayalam", "hindi", "english"]),
-    ("set", ["malayalam", "hindi", "english"]),
-    ("1,1", ["malayalam"]),                  # de-duplicated
+    ("1", ["aksharathelicham"]),
+    ("all", ["aksharathelicham"]),
+    ("ALL", ["aksharathelicham"]),
+    ("set", ["aksharathelicham"]),
+    ("everything", ["aksharathelicham"]),
+    ("1,1", ["aksharathelicham"]),           # de-duplicated
+    ("1 1", ["aksharathelicham"]),
 ])
 def test_parse_selection_valid(text, expected):
     assert bc.parse_selection(text) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", ["2", "3", "4", "1,3", "1,2,3"])
+def test_parse_selection_rejects_the_withdrawn_numbers(text):
+    """2, 3 and 4 used to mean Vidyamrut, Easy English and the set. They are
+    withdrawn, so these must not resolve to anything — least of all be taken
+    as the one title still on sale, which would put a book the customer did not
+    ask for into their cart."""
+    assert bc.parse_selection(text) is None
+
+
+@pytest.mark.unit
+def test_order_template_accepts_the_title_on_sale():
+    r = bc.parse_anu_order(
+        "ORDER\nName: Sreeja P\nPhone: 9947184088\n"
+        "Address: Kanjany PO, Thrissur, 680612\n"
+        "Aksharathelicham: 3\nPayment: pending\nDelivery: courier")
+    assert r["ok"] is True and r["errors"] == []
+    assert r["items"] == {"aksharathelicham": 3}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("line,expect", [
+    ("Aksharamrutham: 2", "Aksharamrutham is no longer available"),
+    ("Aksharamrutham: 2\nEasy English: 1",
+     "Aksharamrutham and Easy English are no longer available"),
+])
+def test_order_template_refuses_a_withdrawn_title(line, expect):
+    """A pre-printed form must not book a copy that cannot be supplied — that
+    would surface at dispatch, with the customer already told it was coming."""
+    r = bc.parse_anu_order(
+        "ORDER\nName: Sreeja P\nPhone: 9947184088\n"
+        f"Address: Kanjany PO, Thrissur, 680612\n{line}\n"
+        "Payment: pending\nDelivery: courier")
+    assert r["ok"] is False
+    assert any(expect in e for e in r["errors"])
+    assert any("Aksharathelicham" in e for e in r["errors"])   # says what to order instead
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "Aksharamrutham", "aksharamrutham 2", "അക്ഷരാമൃതം",
+    "Vidyamrut", "hindi book", "ഹിന്ദി", "Easy English", "ഇംഗ്ലീഷ്",
+])
+def test_names_a_withdrawn_title(text):
+    assert bc.names_a_withdrawn_title(text) is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "Aksharathelicham", "aksharathelicham 3", "അക്ഷരത്തെളിച്ചം",
+    "", "  ", "2 copies", "the new edition",
+])
+def test_does_not_mistake_the_title_on_sale_for_a_withdrawn_one(text):
+    """Aksharathelicham and Aksharamrutham share the "akshara" stem. Reading the
+    new edition as a withdrawn title would turn every order away."""
+    assert bc.names_a_withdrawn_title(text) is False
 
 
 @pytest.mark.unit
@@ -315,7 +368,7 @@ def test_parse_anu_order_preserves_multiline_address():
         "Address: Near Temple\n"
         "Nedumkunnam PO\n"
         "Kottayam 686542\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "Payment: pending\n"
         "Delivery: courier"
     )
@@ -331,7 +384,7 @@ def test_parse_anu_order_single_line_address_unaffected():
         "Name: Priya\n"
         "Phone: 9947184088\n"
         "Address: House name, Thrissur - 680001\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "Payment: oxygen\n"
         "Delivery: courier"
     )
@@ -349,7 +402,7 @@ def test_parse_anu_order_continuation_after_qty_line_is_ignored():
         "Name: Priya\n"
         "Phone: 9947184088\n"
         "Address: Thrissur - 680001\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "some stray note\n"
         "Payment: oxygen\n"
         "Delivery: courier"
@@ -357,7 +410,7 @@ def test_parse_anu_order_continuation_after_qty_line_is_ignored():
     parsed = bc.parse_anu_order(text)
     assert parsed["ok"] is True
     assert parsed["address"] == "Thrissur - 680001"
-    assert parsed["items"] == {"malayalam": 1}
+    assert parsed["items"] == {"aksharathelicham": 1}
 
 
 from book_catalog import parse_customer_order
@@ -411,6 +464,12 @@ class TestBookFaq:
 
     def test_faq_text_lists_prices_from_catalog(self):
         txt = book_faq_text()
-        assert str(int(BOOKS["malayalam"]["price"])) in txt   # 200
-        assert str(int(BOOKS["hindi"]["price"])) in txt       # 150
-        assert "3" in txt and "5 days" in txt                 # 3-5 days
+        assert str(int(BOOKS["aksharathelicham"]["price"])) in txt   # 250
+        assert "3" in txt and "5 days" in txt                        # 3-5 days
+
+    def test_faq_text_does_not_quote_a_withdrawn_title(self):
+        """Quoting a price for a book that can no longer be bought is a
+        promise the shop cannot keep."""
+        txt = book_faq_text()
+        for key in bc.LEGACY_BOOK_KEYS:
+            assert BOOKS[key]["label"].split(" (")[0] not in txt

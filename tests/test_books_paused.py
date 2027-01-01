@@ -43,10 +43,11 @@ class TestFlag:
         monkeypatch.setenv("BOOKS_SALE_PAUSED", value)
         assert book_bot.books_paused() is False
 
-    def test_unset_is_paused(self, monkeypatch):
-        """WhatsApp book buying is on hold until someone switches it back on."""
+    def test_unset_is_selling(self, monkeypatch):
+        """Selling resumed 1 Jan 2027 with the new edition, so the default is
+        open. The pause is now the thing you have to switch on."""
         monkeypatch.delenv("BOOKS_SALE_PAUSED", raising=False)
-        assert book_bot.books_paused() is True
+        assert book_bot.books_paused() is False
 
 
 class TestCatalogGate:

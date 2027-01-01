@@ -20,11 +20,25 @@ BOOKS: dict[str, dict] = {
 }
 
 # Stable display / selection order.
-BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
+# On sale now. Drives the WhatsApp menu, selection parsing and the price quote.
+BOOK_KEYS: list[str] = ["aksharathelicham"]
 
-# Everything an order can hold. BOOK_KEYS stays the three older titles (set
-# pricing and the WhatsApp menu); Aksharathelicham is sold through the web form.
-ITEM_KEYS: list[str] = ["aksharathelicham", *BOOK_KEYS]
+# Withdrawn 2027-01-01; Aksharathelicham is the new edition that replaces them.
+# They stay in BOOKS, and here, because orders placed before that date still
+# hold these keys: admin has to render them, compute_totals has to re-price
+# them, and the settlement ledger has to pay commission on them. Removing them
+# would silently re-price history. Nothing offers them for a NEW order.
+LEGACY_BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
+
+# The ₹549 set offer was one of each of the three older titles. It is no longer
+# sold, but a historical order that holds a set must still price as a set — so
+# _complete_set_count keys off this, never off BOOK_KEYS. If it keyed off
+# BOOK_KEYS, two copies of the one title on sale would read as "two complete
+# sets" and bill ₹1098 instead of ₹500.
+SET_KEYS: list[str] = LEGACY_BOOK_KEYS
+
+# Everything an order can hold, current and historical.
+ITEM_KEYS: list[str] = [*BOOK_KEYS, *LEGACY_BOOK_KEYS]
 
 # Sent by India Post instead of courier: a flag kept in an order's items (so no
 # schema change) that adds a premium to the courier charge. It is not a book.
@@ -118,18 +132,40 @@ def is_divya_phone(phone: str | None) -> bool:
 
 MAX_QTY = 99
 
-# Numbered selection map shown to the customer.
-_SELECTION_MAP = {"1": "malayalam", "2": "hindi", "3": "english"}
-_ALL_TOKENS = {"4", "all", "all three", "all 3", "set", "set of 3", "everything", "3 books"}
+# Numbered selection map shown to the customer. One title on sale, so "1" and
+# any of the "all" words resolve to the same book.
+_SELECTION_MAP = {"1": "aksharathelicham"}
+_ALL_TOKENS = {"all", "set", "everything", "book", "1 book"}
+
+# Said by someone asking for a withdrawn title, so the bot can say it is
+# withdrawn instead of quietly handing them a different book. Matched on short
+# roots, to dodge trailing-glyph variance in the Malayalam.
+_WITHDRAWN_WORDS = ("aksharamrutham", "അക്ഷരാമൃ", "vidyamrut", "വിദ്യ", "hindi", "ഹിന്ദ",
+                    "easy english", "ഇംഗ്ല")
+
+
+def names_a_withdrawn_title(text: str) -> bool:
+    """True when the text asks for one of the three titles withdrawn on
+    2027-01-01. The caller says so plainly rather than substituting the new
+    edition, which would charge a different price for a different book."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    # "Aksharathelicham" also begins "akshara", so the new edition must never
+    # be read as a request for the withdrawn "Aksharamrutham".
+    if "thelich" in t or "തെളി" in t:
+        return False
+    return any(w in t for w in _WITHDRAWN_WORDS)
 
 
 def parse_selection(text: str) -> list[str] | None:
     """Parse a book selection reply into an ordered, de-duplicated list of keys.
 
     Accepts:
-      "1" / "2" / "3"            → single book
-      "1,3" / "1 3" / "1, 3"     → multiple books
-      "4" / "all" / "set"        → all three
+      "1"                        → the book on sale
+      "all" / "set"              → the same
+    Kept list-shaped, and tolerant of several tokens, because the flow that
+    consumes it still handles a multi-book cart for historical orders.
     Returns keys in canonical BOOK_KEYS order, or None if nothing valid.
     """
     if not text:
@@ -243,7 +279,7 @@ def book_faq_text() -> str:
         f"+ കൊറിയർ / courier from ₹{_COURIER_BASE}\n\n"
         "🚚 ഡെലിവറി / Delivery: *3–5 days* by courier.\n"
         "💳 ഓർഡർ ചെയ്‌താൽ ഉടനെ UPI QR അയക്കും / We'll send the UPI QR as soon as you order.\n\n"
-        "ഓർഡർ ചെയ്യാൻ പുസ്തകത്തിന്റെ പേരും എണ്ണവും ടൈപ്പ് ചെയ്യൂ (ഉദാ: *Aksharamrutham 2*), അല്ലെങ്കിൽ താഴെ ടാപ്പ് ചെയ്യൂ 👇\n"
+        "ഓർഡർ ചെയ്യാൻ പുസ്തകത്തിന്റെ പേരും എണ്ണവും ടൈപ്പ് ചെയ്യൂ (ഉദാ: *Aksharathelicham 2*), അല്ലെങ്കിൽ താഴെ ടാപ്പ് ചെയ്യൂ 👇\n"
         "To order, reply with the book & quantity, or tap below 👇"
     )
 
@@ -284,6 +320,12 @@ def parse_anu_order(text: str) -> dict | None:
         return None
 
     aliases = {
+        # The title on sale. Longest-lived spellings first; "aksharathelicham"
+        # must not fall through to "aksharamrutham" on the shared "akshara" stem.
+        "aksharathelicham": "aksharathelicham", "aksharatheliccham": "aksharathelicham",
+        "akshara thelicham": "aksharathelicham", "thelicham": "aksharathelicham",
+        "at": "aksharathelicham",
+        # Withdrawn 2027-01-01, still parsed so a pre-printed form keeps working.
         "malayalam": "malayalam", "aksharamrutham": "malayalam", "ml": "malayalam",
         "hindi": "hindi", "vidyamrut": "hindi", "hi": "hindi",
         "english": "english", "easy english": "english", "en": "english",
@@ -337,6 +379,17 @@ def parse_anu_order(text: str) -> dict | None:
         errors.append("A valid 10-digit phone number is missing")
     if not items:
         errors.append("No book quantities found")
+    withdrawn = [k for k in LEGACY_BOOK_KEYS if k in items]
+    if withdrawn:
+        # Accepting one of these would book a copy that cannot be supplied, and
+        # nobody would find out until dispatch. Name the titles so whoever sent
+        # the form can reissue it against the edition on sale.
+        names = [BOOKS[k]["label"].split(" (")[0] for k in withdrawn]
+        listed = names[0] if len(names) == 1 else \
+            ", ".join(names[:-1]) + " and " + names[-1]
+        verb = "is" if len(names) == 1 else "are"
+        errors.append(f"{listed} {verb} no longer available — the new edition is "
+                      f"{BOOKS['aksharathelicham']['label'].split(' (')[0]}")
     if delivery_method == "courier" and not address:
         errors.append("Address is required for courier delivery")
 
@@ -355,7 +408,7 @@ def parse_anu_order(text: str) -> dict | None:
 def _complete_set_count(items: dict[str, int]) -> int:
     """Return how many complete sets (one of each book) can be formed from items."""
     present = {k: q for k, q in items.items() if q and q > 0}
-    if set(present.keys()) != set(BOOK_KEYS):
+    if set(present.keys()) != set(SET_KEYS):
         return 0
     return min(present.values())
 
