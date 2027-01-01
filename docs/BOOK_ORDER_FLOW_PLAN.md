@@ -1,6 +1,9 @@
 # Book orders: current flow, and a plan to unify it
 
-**Status: proposal. Nothing in here is built.** Written 2027-01-01 against `main` @ `fd7ab4d`.
+**Written 2027-01-01.** Sections 1–5 described the system as it stood that
+morning. Sections 8–9 recorded what to do and what had to be decided; those
+decisions were taken the same day, and **phase 1 and the courier change are
+now built** — see the note at the end of each. Phases 2–4 are still proposal.
 
 This covers the book business only — Aksharathelicham and the three older titles.
 Printing, academic orders and the store-PC side are out of scope.
@@ -95,38 +98,47 @@ what #148 fixed for manual entry.
 
 ---
 
-## 3. How courier is calculated now
+## 3. How courier is calculated
 
 One function: `book_catalog.courier_charge(items)`.
 
-1. Sum the weight. `aksharathelicham` 450 g, `malayalam` 500 g, `hindi` 250 g, `english` 500 g.
-2. Base **₹75** covers the first **1000 g**.
-3. Every additional **500 g slab**, rounded up, adds **₹40**.
-4. **5 or more physical books** → **7 % off the courier** (not the books).
-5. India Post instead of courier → **+₹15**, added after the discount.
-6. Rounded to the nearest rupee. Empty cart → ₹0. `xtraa_office` pickup → ₹0.
+**Until 1 Jan 2027:** ₹75 for the first 1 kg, +₹40 per additional 500 g slab,
+7% off the courier at 5+ books.
 
-Aksharathelicham, computed from the live code:
+**From 1 Jan 2027 (built):** the courier bills per **1 kg bracket**. A book that
+opens a new bracket costs **₹75**; a book riding inside a bracket already paid
+for costs **₹25**. Then the bulk discount — **5% from 5 kg, 7.5% from 10 kg**,
+higher tier wins, never compounded, on the courier charge alone and never on
+the book price. India Post still adds ₹15 after the discount, so the premium is
+never discounted. Pickup at the office is ₹0.
+
+For Aksharathelicham (450 g) that works out as +₹75 on every odd copy and +₹25
+on every even one:
 
 | Copies | Weight | Courier | With India Post | Books | Grand total | Booking (₹100/copy) | Balance at purchase |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 450 g | ₹75 | ₹90 | ₹250 | **₹325** | ₹100 | ₹225 |
-| 2 | 900 g | ₹75 | ₹90 | ₹500 | **₹575** | ₹200 | ₹375 |
-| 3 | 1350 g | ₹115 | ₹130 | ₹750 | **₹865** | ₹300 | ₹565 |
-| 4 | 1800 g | ₹155 | ₹170 | ₹1000 | **₹1155** | ₹400 | ₹755 |
-| 5 | 2250 g | ₹181 | ₹196 | ₹1250 | **₹1431** | ₹500 | ₹931 |
-| 6 | 2700 g | ₹219 | ₹234 | ₹1500 | **₹1719** | ₹600 | ₹1119 |
-| 10 | 4500 g | ₹330 | ₹345 | ₹2500 | **₹2830** | ₹1000 | ₹1830 |
+| 2 | 900 g | ₹100 | ₹115 | ₹500 | **₹600** | ₹200 | ₹400 |
+| 3 | 1350 g | ₹175 | ₹190 | ₹750 | **₹925** | ₹300 | ₹625 |
+| 4 | 1800 g | ₹200 | ₹215 | ₹1000 | **₹1200** | ₹400 | ₹800 |
+| 5 | 2250 g | ₹275 | ₹290 | ₹1250 | **₹1525** | ₹500 | ₹1025 |
+| 6 | 2700 g | ₹300 | ₹315 | ₹1500 | **₹1800** | ₹600 | ₹1200 |
+| 10 | 4500 g | ₹500 | ₹515 | ₹2500 | **₹3000** | ₹1000 | ₹2000 |
+| 12 | 5400 g | ₹570 | ₹585 | ₹3000 | **₹3570** | ₹1200 | ₹2370 |
 
-Note the cliff: copies 1 and 2 cost the same to send, then each copy adds a slab.
-Two copies is the best value per book in the whole table.
+**One thing to know about the implementation.** It is written by weight, not by
+copy number, so it stays right for mixed orders and for the withdrawn titles
+(500 g and 250 g), which do not alternate at all. That also means the
+alternation is only an approximation of it: 450 g does not divide 1 kg, so the
+drift accumulates and the **11th copy opens no new bracket** — 11 copies weigh
+4950 g — and bills ₹25, not ₹75. The two agree exactly for 1–10 copies. Weight
+is what the courier actually charges, which is the reason the rule was given in
+the first place.
 
-**One rule sits outside this:** an order from Divya's own number is courier-free
-and commission-free. That is enforced in three places — `divya_order_terms()`,
-`create_walk_in_order()` and `confirm_book_order()` — so it cannot be bypassed
-by any intake path.
-
----
+**One rule sits outside all of this:** an order from Divya's own number is
+courier-free and commission-free. That is enforced in three places —
+`divya_order_terms()`, `create_walk_in_order()` and `confirm_book_order()` — so
+no intake path can bypass it.
 
 ## 4. Payment capture today, and why reconciliation fails
 
@@ -310,16 +322,22 @@ two of three streams cannot sell the book.
 
 ---
 
-## 9. Open questions
+## 9. The open questions, and the answers given
 
-1. **WhatsApp book sales** — resume them with the new edition, or keep them
-   paused and route to the web form? This decides half of Phase 1.
-2. **The three older titles** — are Aksharamrutham, Vidyamrut and Easy English
-   discontinued, or still sellable? The website says the new edition replaced
-   them, but the WhatsApp menu and the teacher template still offer all three.
-3. **One payee or two?** Moving book payments to the SIB merchant handle means
-   Anu's PhonePe stops receiving book money. Does that break how she is settled?
-4. **Is the ₹100 booking per copy or per order?** Currently per copy — 3 copies
-   books for ₹300. Confirm that is intended.
-5. **Can you get a SIB statement export** — CSV, email, or any API? This decides
-   whether Option C is needed or whether reconciliation can be semi-automatic.
+1. **WhatsApp book sales** → *resume with the new edition.* **Built:**
+   `BOOKS_SALE_PAUSED` now defaults to open and the menu sells Aksharathelicham.
+2. **The three older titles** → *discontinued.* **Built:** they are withdrawn
+   from every intake path and kept in the catalogue so past orders still price
+   and render. A withdrawn title is refused and named rather than quietly
+   swapped for the new edition.
+3. **One payee or two?** → *PhonePe has been pointed at Printosky*, so book
+   money no longer splits by channel. No code change: the QR images are
+   unchanged and now settle to the same place.
+4. **Is the ₹100 booking per copy or per order?** → *per copy*, as built.
+5. **A SIB statement export** → *available, daily.* This is what makes
+   reconciliation possible once the order reference is carried on the payment,
+   and it means Option C may never be needed.
+
+**Still to build: phases 2–4** — the per-order dynamic UPI QR and the single
+board. Phase 2 is gated on one test payment confirming that `tr` survives to
+the daily statement; that round-trip cannot be checked from code.
