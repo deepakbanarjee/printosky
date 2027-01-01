@@ -71,11 +71,12 @@ def test_a_prebooking_is_not_claimed_as_confirmed_or_collected(patched):
 
 def test_the_full_amount_is_still_recorded_as_owed(patched):
     h, row, _ = _create(patched, {**BASE, "prebook": True})
-    # 2 x 250 + courier 75 (900 g is inside the first kg) — the balance is due
-    # at purchase, so grand_total must stay the whole amount.
+    # 2 x 250 + courier 100 (900 g = 1 bracket at ₹75, plus ₹25 for the second
+    # copy riding along) — the balance is due at purchase, so grand_total must
+    # stay the whole amount.
     assert row["books_total"] == 500
-    assert row["grand"] == 575
-    assert h.payload["grand_total"] == 575
+    assert row["grand"] == 600
+    assert h.payload["grand_total"] == 600
     assert h.payload["booking"] == 200
 
 
@@ -114,7 +115,7 @@ def test_an_ordinary_walk_in_is_untouched(patched):
 def test_an_ordinary_courier_order_still_confirms(patched):
     h, row, _ = _create(patched, BASE)
     assert row["status"] == "confirmed"
-    assert row["grand"] == 575
+    assert row["grand"] == 600
     assert "booking" not in h.payload
 
 

@@ -9,21 +9,74 @@ import book_catalog as bc
 
 @pytest.mark.unit
 @pytest.mark.parametrize("text,expected", [
-    ("1", ["malayalam"]),
-    ("2", ["hindi"]),
-    ("3", ["english"]),
-    ("1,3", ["malayalam", "english"]),
-    ("1 3", ["malayalam", "english"]),
-    ("3, 1", ["malayalam", "english"]),      # canonical order regardless of input order
-    ("1,2,3", ["malayalam", "hindi", "english"]),
-    ("4", ["malayalam", "hindi", "english"]),
-    ("all", ["malayalam", "hindi", "english"]),
-    ("ALL", ["malayalam", "hindi", "english"]),
-    ("set", ["malayalam", "hindi", "english"]),
-    ("1,1", ["malayalam"]),                  # de-duplicated
+    ("1", ["aksharathelicham"]),
+    ("all", ["aksharathelicham"]),
+    ("ALL", ["aksharathelicham"]),
+    ("set", ["aksharathelicham"]),
+    ("everything", ["aksharathelicham"]),
+    ("1,1", ["aksharathelicham"]),           # de-duplicated
+    ("1 1", ["aksharathelicham"]),
 ])
 def test_parse_selection_valid(text, expected):
     assert bc.parse_selection(text) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", ["2", "3", "4", "1,3", "1,2,3"])
+def test_parse_selection_rejects_the_withdrawn_numbers(text):
+    """2, 3 and 4 used to mean Vidyamrut, Easy English and the set. They are
+    withdrawn, so these must not resolve to anything — least of all be taken
+    as the one title still on sale, which would put a book the customer did not
+    ask for into their cart."""
+    assert bc.parse_selection(text) is None
+
+
+@pytest.mark.unit
+def test_order_template_accepts_the_title_on_sale():
+    r = bc.parse_anu_order(
+        "ORDER\nName: Sreeja P\nPhone: 9947184088\n"
+        "Address: Kanjany PO, Thrissur, 680612\n"
+        "Aksharathelicham: 3\nPayment: pending\nDelivery: courier")
+    assert r["ok"] is True and r["errors"] == []
+    assert r["items"] == {"aksharathelicham": 3}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("line,expect", [
+    ("Aksharamrutham: 2", "Aksharamrutham is no longer available"),
+    ("Aksharamrutham: 2\nEasy English: 1",
+     "Aksharamrutham and Easy English are no longer available"),
+])
+def test_order_template_refuses_a_withdrawn_title(line, expect):
+    """A pre-printed form must not book a copy that cannot be supplied — that
+    would surface at dispatch, with the customer already told it was coming."""
+    r = bc.parse_anu_order(
+        "ORDER\nName: Sreeja P\nPhone: 9947184088\n"
+        f"Address: Kanjany PO, Thrissur, 680612\n{line}\n"
+        "Payment: pending\nDelivery: courier")
+    assert r["ok"] is False
+    assert any(expect in e for e in r["errors"])
+    assert any("Aksharathelicham" in e for e in r["errors"])   # says what to order instead
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "Aksharamrutham", "aksharamrutham 2", "അക്ഷരാമൃതം",
+    "Vidyamrut", "hindi book", "ഹിന്ദി", "Easy English", "ഇംഗ്ലീഷ്",
+])
+def test_names_a_withdrawn_title(text):
+    assert bc.names_a_withdrawn_title(text) is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "Aksharathelicham", "aksharathelicham 3", "അക്ഷരത്തെളിച്ചം",
+    "", "  ", "2 copies", "the new edition",
+])
+def test_does_not_mistake_the_title_on_sale_for_a_withdrawn_one(text):
+    """Aksharathelicham and Aksharamrutham share the "akshara" stem. Reading the
+    new edition as a withdrawn title would turn every order away."""
+    assert bc.names_a_withdrawn_title(text) is False
 
 
 @pytest.mark.unit
@@ -69,7 +122,8 @@ def test_totals_two_books_no_set_price():
     # Any 2 books → individual offer prices, no set discount.
     t = bc.compute_totals({"malayalam": 1, "english": 1})
     assert t["books_total"] == 400.0      # 200 + 200
-    assert t["grand_total"] == 475.0
+    # 1000 g -> 1 bracket (₹75) + 1 book riding along (₹25) = ₹100
+    assert t["grand_total"] == 500.0
     assert t["is_set"] is False
 
 
@@ -77,7 +131,8 @@ def test_totals_two_books_no_set_price():
 def test_totals_all_three_uses_set_price():
     t = bc.compute_totals({"malayalam": 1, "hindi": 1, "english": 1})
     assert t["books_total"] == 549.0      # set price, not 550
-    assert t["grand_total"] == 664.0   # 549 books + 115 courier (1250g, 1 extra slab)
+    # 1250 g -> 2 brackets (₹150) + 1 rider (₹25) = ₹175 courier
+    assert t["grand_total"] == 724.0
     assert t["is_set"] is True
 
 
@@ -85,21 +140,67 @@ def test_totals_all_three_uses_set_price():
 def test_totals_two_complete_sets():
     t = bc.compute_totals({"malayalam": 2, "hindi": 2, "english": 2})
     assert t["books_total"] == 1098.0     # 549 * 2
-    # 6 books -> 7% off courier: 195 * 0.93 = 181.35 -> 181
-    assert t["courier"] == 181.0
-    assert t["grand_total"] == 1279.0     # 1098 books + 181 discounted courier
+    # 2500 g -> 3 brackets (₹225) + 3 riders (₹75) = ₹300. Under 5 kg, so no
+    # discount: the bulk tiers are by weight now, not by copy count.
+    assert t["courier"] == 300.0
+    assert t["grand_total"] == 1398.0
     assert t["is_set"] is True
 
 
 @pytest.mark.unit
-def test_courier_bulk_discount_applies_at_5_books():
-    # 4 books: standard courier, no discount.
-    four = bc.compute_totals({"malayalam": 4})
-    assert four["courier"] == 155.0       # 2000g -> 75 + 2*40
+def test_courier_bulk_discount_tiers_are_by_weight():
+    """5% from 5 kg, 7.5% from 10 kg — on the courier charge only."""
+    ak = "aksharathelicham"                      # 450 g each
 
-    # 5 books: 7% off courier.
-    five = bc.compute_totals({"malayalam": 5})
-    assert five["courier"] == 181.0       # 2500g -> 195, minus 7% -> 181
+    # 11 copies = 4950 g: under 5 kg, no discount.
+    # 5 brackets (₹375) + 6 riders (₹150) = ₹525.
+    assert bc.courier_charge({ak: 11}) == 525.0
+
+    # 12 copies = 5400 g: 5% off. 6 brackets + 6 riders = ₹600 -> ₹570.
+    assert bc.courier_charge({ak: 12}) == 570.0
+
+    # 22 copies = 9900 g: still 5%. ₹1050 -> ₹998.
+    assert bc.courier_charge({ak: 22}) == 998.0
+
+    # 23 copies = 10350 g: 7.5%. ₹1125 -> ₹1041. The higher tier wins; the
+    # two are not compounded.
+    assert bc.courier_charge({ak: 23}) == 1041.0
+
+
+@pytest.mark.unit
+def test_courier_alternates_75_and_25_per_copy():
+    """The rule as it was given: a copy that opens a new 1 kg bracket costs
+    ₹75, a copy riding inside a bracket already paid for costs ₹25.
+
+    For Aksharathelicham (450 g) that is +₹75 on every odd copy and +₹25 on
+    every even one, which holds to 10 copies. It is written by weight, not by
+    copy number, so the 11th copy is ₹25 and not ₹75: 11 copies weigh 4950 g
+    and open no new bracket. That divergence is the point of expressing it by
+    weight — the courier bills the parcel, not the copy count.
+    """
+    ak = "aksharathelicham"
+    expected = {1: 75, 2: 100, 3: 175, 4: 200, 5: 275,
+                6: 300, 7: 375, 8: 400, 9: 475, 10: 500}
+    for copies, charge in expected.items():
+        assert bc.courier_charge({ak: copies}) == float(charge), f"{copies} copies"
+
+    # The 11th copy rides along; it does not open a bracket.
+    assert bc.courier_charge({ak: 11}) == 525.0
+
+
+@pytest.mark.unit
+def test_courier_india_post_premium_is_never_discounted():
+    """The premium is added after the discount, as it always was."""
+    ak = "aksharathelicham"
+    plain = bc.courier_charge({ak: 12})                              # 5% tier
+    posted = bc.courier_charge({ak: 12, bc.INDIA_POST_KEY: 1})
+    assert posted == plain + bc.INDIA_POST_PREMIUM
+
+
+@pytest.mark.unit
+def test_courier_floor_for_a_title_with_no_weight_on_record():
+    """An unknown key must not ride along for ₹25 — a parcel still costs ₹75."""
+    assert bc.courier_charge({"some_new_title": 1}) == 75.0
 
 
 @pytest.mark.unit
@@ -224,8 +325,8 @@ def test_divya_order_terms_customer_pays_courier_and_earns_commission():
     # Any normal customer, any channel: courier billed, Divya earns ₹50/book.
     t = bc.divya_order_terms("919947184088", {"malayalam": 1, "english": 1})
     assert t["books_total"] == 400.0
-    assert t["courier"] == 75.0
-    assert t["grand_total"] == 475.0
+    assert t["courier"] == 100.0           # 1000 g -> 1 bracket + 1 rider
+    assert t["grand_total"] == 500.0
     assert t["commission"] == 50.0        # 1 Malayalam book * ₹50
     assert t["pradeep_commission"] == 50.0 # 1 English book * ₹50
     assert t["via_divya"] is True
@@ -267,7 +368,7 @@ def test_parse_anu_order_preserves_multiline_address():
         "Address: Near Temple\n"
         "Nedumkunnam PO\n"
         "Kottayam 686542\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "Payment: pending\n"
         "Delivery: courier"
     )
@@ -283,7 +384,7 @@ def test_parse_anu_order_single_line_address_unaffected():
         "Name: Priya\n"
         "Phone: 9947184088\n"
         "Address: House name, Thrissur - 680001\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "Payment: oxygen\n"
         "Delivery: courier"
     )
@@ -301,7 +402,7 @@ def test_parse_anu_order_continuation_after_qty_line_is_ignored():
         "Name: Priya\n"
         "Phone: 9947184088\n"
         "Address: Thrissur - 680001\n"
-        "Aksharamrutham: 1\n"
+        "Aksharathelicham: 1\n"
         "some stray note\n"
         "Payment: oxygen\n"
         "Delivery: courier"
@@ -309,7 +410,7 @@ def test_parse_anu_order_continuation_after_qty_line_is_ignored():
     parsed = bc.parse_anu_order(text)
     assert parsed["ok"] is True
     assert parsed["address"] == "Thrissur - 680001"
-    assert parsed["items"] == {"malayalam": 1}
+    assert parsed["items"] == {"aksharathelicham": 1}
 
 
 from book_catalog import parse_customer_order
@@ -363,6 +464,12 @@ class TestBookFaq:
 
     def test_faq_text_lists_prices_from_catalog(self):
         txt = book_faq_text()
-        assert str(int(BOOKS["malayalam"]["price"])) in txt   # 200
-        assert str(int(BOOKS["hindi"]["price"])) in txt       # 150
-        assert "3" in txt and "5 days" in txt                 # 3-5 days
+        assert str(int(BOOKS["aksharathelicham"]["price"])) in txt   # 250
+        assert "3" in txt and "5 days" in txt                        # 3-5 days
+
+    def test_faq_text_does_not_quote_a_withdrawn_title(self):
+        """Quoting a price for a book that can no longer be bought is a
+        promise the shop cannot keep."""
+        txt = book_faq_text()
+        for key in bc.LEGACY_BOOK_KEYS:
+            assert BOOKS[key]["label"].split(" (")[0] not in txt

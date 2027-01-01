@@ -20,11 +20,25 @@ BOOKS: dict[str, dict] = {
 }
 
 # Stable display / selection order.
-BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
+# On sale now. Drives the WhatsApp menu, selection parsing and the price quote.
+BOOK_KEYS: list[str] = ["aksharathelicham"]
 
-# Everything an order can hold. BOOK_KEYS stays the three older titles (set
-# pricing and the WhatsApp menu); Aksharathelicham is sold through the web form.
-ITEM_KEYS: list[str] = ["aksharathelicham", *BOOK_KEYS]
+# Withdrawn 2027-01-01; Aksharathelicham is the new edition that replaces them.
+# They stay in BOOKS, and here, because orders placed before that date still
+# hold these keys: admin has to render them, compute_totals has to re-price
+# them, and the settlement ledger has to pay commission on them. Removing them
+# would silently re-price history. Nothing offers them for a NEW order.
+LEGACY_BOOK_KEYS: list[str] = ["malayalam", "hindi", "english"]
+
+# The ₹549 set offer was one of each of the three older titles. It is no longer
+# sold, but a historical order that holds a set must still price as a set — so
+# _complete_set_count keys off this, never off BOOK_KEYS. If it keyed off
+# BOOK_KEYS, two copies of the one title on sale would read as "two complete
+# sets" and bill ₹1098 instead of ₹500.
+SET_KEYS: list[str] = LEGACY_BOOK_KEYS
+
+# Everything an order can hold, current and historical.
+ITEM_KEYS: list[str] = [*BOOK_KEYS, *LEGACY_BOOK_KEYS]
 
 # Sent by India Post instead of courier: a flag kept in an order's items (so no
 # schema change) that adds a premium to the courier charge. It is not a book.
@@ -40,33 +54,59 @@ SET_PRICE = 549
 # Book weights in grams (used for courier calculation).
 _WEIGHT_G: dict[str, int] = {"aksharathelicham": 450, "malayalam": 500, "hindi": 250, "english": 500}
 
-# Courier pricing: ₹75 for first 1 kg, +₹40 per additional 500 g slab (ceiling).
-_COURIER_BASE      = 75
-_COURIER_THRESHOLD = 1000   # grams included in base rate
-_COURIER_SLAB_G    = 500    # grams per extra slab
-_COURIER_SLAB_RATE = 40     # ₹ per extra slab
+# Courier pricing for the book catalogue. Set 2027-01-01; supersedes the old
+# ₹75 + ₹40-per-500 g rate.
+#
+# The courier bills by 1 kg bracket. A book that opens a new bracket costs a
+# full ₹75; a book that rides along inside a bracket already paid for costs
+# ₹25. For Aksharathelicham (450 g) that comes out as +₹75 on every odd copy
+# and +₹25 on every even one — 1→75, 2→100, 3→175, 4→200, 5→275, 6→300 —
+# which is how the rule was given. It is written by weight rather than by copy
+# number so it stays correct for other titles and for mixed orders, where the
+# odd/even pattern does not hold.
+_COURIER_BASE        = 75     # ₹ for a single-book parcel; also the "from" price quoted
+_COURIER_BRACKET_G   = 1000   # grams per billed bracket
+_COURIER_BRACKET     = 75     # ₹ for each bracket opened
+_COURIER_EXTRA_BOOK  = 25     # ₹ for a book riding in an already-paid bracket
 
+# Bulk incentive, applied to the courier charge ONLY — never to the book price.
+# Thresholds are by parcel weight, not by copy count. Highest tier first: the
+# first match wins, so a 10 kg parcel gets 7.5% and not 5%.
+_BULK_COURIER_TIERS = ((10_000, 0.075), (5_000, 0.05))
 
-# Bulk incentive: orders of 5+ physical books earn a discount on courier charge.
-_BULK_QTY_THRESHOLD    = 5
-_BULK_COURIER_DISCOUNT = 0.07   # 7% off courier for 5+ books
+# Sociology orders keep the older rate — a separate catalogue and a separate
+# arrangement, untouched by the 2027-01-01 book courier change.
+_SOC_COURIER_THRESHOLD = 1000   # grams included in base rate
+_SOC_COURIER_SLAB_G    = 500    # grams per extra slab
+_SOC_COURIER_SLAB_RATE = 40     # ₹ per extra slab
+_SOC_BULK_QTY          = 5
+_SOC_BULK_DISCOUNT     = 0.07
 
 
 def courier_charge(items: dict[str, int]) -> float:
-    """Weight-based courier charge for an order.
+    """Weight-based courier charge for a book order.
 
-    ₹75 for the first kg, +₹40 per additional 500 g slab (ceiling division).
-    Returns 0 for an empty cart.
+    ₹75 for each 1 kg bracket the parcel opens, plus ₹25 for every book that
+    rides along inside a bracket already paid for. Then the bulk discount on
+    the courier charge — 5% from 5 kg, 7.5% from 10 kg — and finally the India
+    Post premium, which is never discounted. Returns 0 for an empty cart.
     """
     clean = {k: int(q) for k, q in items.items()
              if k != INDIA_POST_KEY and q and int(q) > 0}
     if not clean:
         return 0.0
     weight = sum(_WEIGHT_G.get(k, 0) * q for k, q in clean.items())
-    extra_slabs = math.ceil(max(0, weight - _COURIER_THRESHOLD) / _COURIER_SLAB_G)
-    base = _COURIER_BASE + extra_slabs * _COURIER_SLAB_RATE
-    if sum(clean.values()) >= _BULK_QTY_THRESHOLD:
-        base *= (1 - _BULK_COURIER_DISCOUNT)
+    books = sum(clean.values())
+    # At least one bracket for any non-empty parcel, so a title with no weight
+    # on record still bills the ₹75 floor instead of riding along for ₹25.
+    brackets = max(1, math.ceil(weight / _COURIER_BRACKET_G))
+    # Heavy titles can need more brackets than there are books, hence the clamp.
+    riders = max(0, books - brackets)
+    base = brackets * _COURIER_BRACKET + riders * _COURIER_EXTRA_BOOK
+    for threshold, discount in _BULK_COURIER_TIERS:
+        if weight >= threshold:
+            base *= (1 - discount)
+            break
     if items.get(INDIA_POST_KEY):
         base += INDIA_POST_PREMIUM
     return float(round(base))
@@ -92,18 +132,40 @@ def is_divya_phone(phone: str | None) -> bool:
 
 MAX_QTY = 99
 
-# Numbered selection map shown to the customer.
-_SELECTION_MAP = {"1": "malayalam", "2": "hindi", "3": "english"}
-_ALL_TOKENS = {"4", "all", "all three", "all 3", "set", "set of 3", "everything", "3 books"}
+# Numbered selection map shown to the customer. One title on sale, so "1" and
+# any of the "all" words resolve to the same book.
+_SELECTION_MAP = {"1": "aksharathelicham"}
+_ALL_TOKENS = {"all", "set", "everything", "book", "1 book"}
+
+# Said by someone asking for a withdrawn title, so the bot can say it is
+# withdrawn instead of quietly handing them a different book. Matched on short
+# roots, to dodge trailing-glyph variance in the Malayalam.
+_WITHDRAWN_WORDS = ("aksharamrutham", "അക്ഷരാമൃ", "vidyamrut", "വിദ്യ", "hindi", "ഹിന്ദ",
+                    "easy english", "ഇംഗ്ല")
+
+
+def names_a_withdrawn_title(text: str) -> bool:
+    """True when the text asks for one of the three titles withdrawn on
+    2027-01-01. The caller says so plainly rather than substituting the new
+    edition, which would charge a different price for a different book."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    # "Aksharathelicham" also begins "akshara", so the new edition must never
+    # be read as a request for the withdrawn "Aksharamrutham".
+    if "thelich" in t or "തെളി" in t:
+        return False
+    return any(w in t for w in _WITHDRAWN_WORDS)
 
 
 def parse_selection(text: str) -> list[str] | None:
     """Parse a book selection reply into an ordered, de-duplicated list of keys.
 
     Accepts:
-      "1" / "2" / "3"            → single book
-      "1,3" / "1 3" / "1, 3"     → multiple books
-      "4" / "all" / "set"        → all three
+      "1"                        → the book on sale
+      "all" / "set"              → the same
+    Kept list-shaped, and tolerant of several tokens, because the flow that
+    consumes it still handles a multi-book cart for historical orders.
     Returns keys in canonical BOOK_KEYS order, or None if nothing valid.
     """
     if not text:
@@ -217,7 +279,7 @@ def book_faq_text() -> str:
         f"+ കൊറിയർ / courier from ₹{_COURIER_BASE}\n\n"
         "🚚 ഡെലിവറി / Delivery: *3–5 days* by courier.\n"
         "💳 ഓർഡർ ചെയ്‌താൽ ഉടനെ UPI QR അയക്കും / We'll send the UPI QR as soon as you order.\n\n"
-        "ഓർഡർ ചെയ്യാൻ പുസ്തകത്തിന്റെ പേരും എണ്ണവും ടൈപ്പ് ചെയ്യൂ (ഉദാ: *Aksharamrutham 2*), അല്ലെങ്കിൽ താഴെ ടാപ്പ് ചെയ്യൂ 👇\n"
+        "ഓർഡർ ചെയ്യാൻ പുസ്തകത്തിന്റെ പേരും എണ്ണവും ടൈപ്പ് ചെയ്യൂ (ഉദാ: *Aksharathelicham 2*), അല്ലെങ്കിൽ താഴെ ടാപ്പ് ചെയ്യൂ 👇\n"
         "To order, reply with the book & quantity, or tap below 👇"
     )
 
@@ -258,6 +320,12 @@ def parse_anu_order(text: str) -> dict | None:
         return None
 
     aliases = {
+        # The title on sale. Longest-lived spellings first; "aksharathelicham"
+        # must not fall through to "aksharamrutham" on the shared "akshara" stem.
+        "aksharathelicham": "aksharathelicham", "aksharatheliccham": "aksharathelicham",
+        "akshara thelicham": "aksharathelicham", "thelicham": "aksharathelicham",
+        "at": "aksharathelicham",
+        # Withdrawn 2027-01-01, still parsed so a pre-printed form keeps working.
         "malayalam": "malayalam", "aksharamrutham": "malayalam", "ml": "malayalam",
         "hindi": "hindi", "vidyamrut": "hindi", "hi": "hindi",
         "english": "english", "easy english": "english", "en": "english",
@@ -311,6 +379,17 @@ def parse_anu_order(text: str) -> dict | None:
         errors.append("A valid 10-digit phone number is missing")
     if not items:
         errors.append("No book quantities found")
+    withdrawn = [k for k in LEGACY_BOOK_KEYS if k in items]
+    if withdrawn:
+        # Accepting one of these would book a copy that cannot be supplied, and
+        # nobody would find out until dispatch. Name the titles so whoever sent
+        # the form can reissue it against the edition on sale.
+        names = [BOOKS[k]["label"].split(" (")[0] for k in withdrawn]
+        listed = names[0] if len(names) == 1 else \
+            ", ".join(names[:-1]) + " and " + names[-1]
+        verb = "is" if len(names) == 1 else "are"
+        errors.append(f"{listed} {verb} no longer available — the new edition is "
+                      f"{BOOKS['aksharathelicham']['label'].split(' (')[0]}")
     if delivery_method == "courier" and not address:
         errors.append("Address is required for courier delivery")
 
@@ -329,7 +408,7 @@ def parse_anu_order(text: str) -> dict | None:
 def _complete_set_count(items: dict[str, int]) -> int:
     """Return how many complete sets (one of each book) can be formed from items."""
     present = {k: q for k, q in items.items() if q and q > 0}
-    if set(present.keys()) != set(BOOK_KEYS):
+    if set(present.keys()) != set(SET_KEYS):
         return 0
     return min(present.values())
 
@@ -444,15 +523,20 @@ _SOC_WEIGHT_G: dict[str, int] = {k: 350 for k in SOC_BOOK_KEYS}
 
 
 def soc_courier_charge(items: dict[str, int]) -> float:
-    """Courier charge for a sociology order (same weight/rate logic as main catalog)."""
+    """Courier charge for a sociology order.
+
+    Deliberately still on the pre-2027 rate (₹75 first kg, +₹40 per 500 g,
+    7% off at 5+ books): sociology is a separate catalogue under a separate
+    arrangement, and the book courier change did not cover it.
+    """
     clean = {k: int(q) for k, q in items.items() if k in SOC_BOOKS and q and int(q) > 0}
     if not clean:
         return 0.0
     weight = sum(_SOC_WEIGHT_G.get(k, 350) * q for k, q in clean.items())
-    extra_slabs = math.ceil(max(0, weight - _COURIER_THRESHOLD) / _COURIER_SLAB_G)
-    base = _COURIER_BASE + extra_slabs * _COURIER_SLAB_RATE
-    if sum(clean.values()) >= _BULK_QTY_THRESHOLD:
-        base *= (1 - _BULK_COURIER_DISCOUNT)
+    extra_slabs = math.ceil(max(0, weight - _SOC_COURIER_THRESHOLD) / _SOC_COURIER_SLAB_G)
+    base = _COURIER_BASE + extra_slabs * _SOC_COURIER_SLAB_RATE
+    if sum(clean.values()) >= _SOC_BULK_QTY:
+        base *= (1 - _SOC_BULK_DISCOUNT)
     return float(round(base))
 
 
