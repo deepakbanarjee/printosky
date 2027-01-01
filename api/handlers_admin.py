@@ -849,6 +849,63 @@ def _handle_admin_mark_paid(h, body) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+# Same ceiling as the customer-facing proof upload, and for the same reason:
+# Vercel caps a function request body around 4.5 MB, and the console downscales
+# before sending, so anything near this is a client that skipped that step.
+_MAX_CHAT_BYTES = 3 * 1024 * 1024
+
+
+def _handle_admin_book_order_from_chat(h, body) -> None:
+    """POST /admin/book-orders/from-chat — read a chat screenshot into a draft.
+
+    Body: {image_b64, mime_type}. Returns {ok, draft} and SAVES NOTHING. Staff
+    check the draft in the form and press create, which goes through the normal
+    create endpoint. An address nobody read is a parcel that comes back, so the
+    confirmation step is the feature, not a formality.
+    """
+    import base64
+    if not _auth_admin_pw(_admin_pw_from_request(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+    try:
+        data = json.loads(body or b"{}")
+    except Exception:
+        data = {}
+    raw = str(data.get("image_b64") or "")
+    if "," in raw[:64] and raw.lstrip().startswith("data:"):
+        raw = raw.split(",", 1)[1]
+    try:
+        content = base64.b64decode(raw, validate=True)
+    except Exception:
+        _json_response(h, 400, {"error": "Could not read that image."})
+        return
+    if not content:
+        _json_response(h, 400, {"error": "Choose a screenshot first."})
+        return
+    if len(content) > _MAX_CHAT_BYTES:
+        _json_response(h, 413, {"error": "That image is too large."})
+        return
+
+    try:
+        import chat_capture
+        draft = chat_capture.read_chat_screenshot(
+            content, str(data.get("mime_type") or ""))
+    except Exception as exc:
+        # Staff are standing at the counter with a customer. Tell them plainly
+        # and let them type it, rather than leaving the spinner running.
+        from ops_watchdog import report
+        report("books.chat_capture", False,
+               f"reading a chat screenshot failed: {exc}. Staff are entering "
+               f"these orders by hand until it works again.")
+        logger.error("chat capture failed: %s", exc)
+        _json_response(h, 502, {"error": str(exc) or "Could not read that screenshot. "
+                                                    "Please enter the order by hand."})
+        return
+    from ops_watchdog import report
+    report("books.chat_capture", True, "chat screenshots are being read")
+    _json_response(h, 200, {"ok": True, "draft": draft})
+
+
 def _handle_admin_book_order_create(h, body) -> None:
     """POST /admin/book-orders/create — staff create a walk-in / in-store order.
     Body: {items:{aksharathelicham,malayalam,hindi,english}, name, phone, address,

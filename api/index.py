@@ -4249,6 +4249,10 @@ class handler(BaseHTTPRequestHandler):
             return
 
         # ── book order: owner confirms payment ─────────────────────────
+        if self.path == "/admin/book-orders/from-chat":
+            from api.handlers_admin import _handle_admin_book_order_from_chat
+            _handle_admin_book_order_from_chat(self, body)
+            return
         if self.path == "/admin/book-orders/create":
             _handle_admin_book_order_create(self, body)
             return
