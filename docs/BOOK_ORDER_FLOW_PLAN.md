@@ -2,8 +2,8 @@
 
 **Written 2027-01-01.** Sections 1–5 described the system as it stood that
 morning. Sections 8–9 recorded what to do and what had to be decided; those
-decisions were taken the same day, and **phase 1 and the courier change are
-now built** — see the note at the end of each. Phases 2–4 are still proposal.
+decisions were taken the same day, and **every phase has since
+been built** — see the note at the end of each.
 
 This covers the book business only — Aksharathelicham and the three older titles.
 Printing, academic orders and the store-PC side are out of scope.
@@ -350,10 +350,27 @@ two of three streams cannot sell the book.
   still report success. An hourly sweep nudges her before it closes, through
   the approved template, and alerts loudly once it has.
 
-**Phase 4 — one board (half a day). Not built.**
-- Source column and per-source filters on the Book Orders page.
-- A single "needs attention" count covering every stream, on the same fail-loud
-  contract as `ops_watchdog`.
+**Phase 4 — one board. Built.**
+- `book_board.py` decides what each order needs from staff. The Book Orders page
+  opens on "Needs attention", with a count per stream and a source filter, and
+  the tab carries the total. The rules are in one place, so the page and the
+  daily message cannot disagree.
+- Work the shop has to do (check a payment, pack, hand to the courier) never
+  drops off. Waiting on someone else (unpaid, delivery not confirmed) stops
+  counting after 45 days and is listed under "Older, no reply" instead: on the
+  day it was built there were 74 parcels from June–August never marked
+  delivered, and counting them would have buried the two payments that mattered.
+- `/cron/book-board` messages the owner at 10:10 IST when something is late, and
+  says nothing otherwise. A board that cannot be read is an error everywhere,
+  never an empty list.
+- Staff can cancel an order nobody paid for. It is refused once any payment has
+  been sent in.
+
+**Phase 4a — typed orders match the menu. Built.** Phase 1 withdrew the older
+titles from the menus, but typing one still booked it, "Aksharathelicham" was not
+recognised when typed, and the teacher's "which book?" buttons and ORDER template
+listed only withdrawn titles. All of them now go through
+`book_catalog.split_on_sale`.
 
 ---
 
@@ -373,6 +390,5 @@ two of three streams cannot sell the book.
    reconciliation possible once the order reference is carried on the payment,
    and it means Option C may never be needed.
 
-**Still to build: phases 2–4** — the per-order dynamic UPI QR and the single
-board. Phase 2 is gated on one test payment confirming that `tr` survives to
-the daily statement; that round-trip cannot be checked from code.
+**All phases are built.** Still open: one test payment to confirm that `tr`
+survives to the daily statement. That round-trip cannot be checked from code.

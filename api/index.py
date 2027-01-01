@@ -2538,6 +2538,8 @@ from api.handlers_admin import (  # noqa: E402
     _handle_admin_mark_paid,
     _handle_admin_book_order_settle_divya,
     _handle_admin_book_orders_list,
+    _handle_admin_book_board,
+    _handle_admin_book_order_cancel,
     _handle_admin_return_close,
     _handle_admin_return_create,
     _handle_admin_return_received,
@@ -3701,6 +3703,37 @@ def _handle_cron_waba_window(h) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+def _handle_cron_book_board(h) -> None:
+    """GET /cron/book-board — once a day, tell the owner which book orders are late.
+
+    Silent when nothing is. An alert that cannot be sent is a 500, so the
+    workflow goes red: a digest nobody received is the silent failure this is
+    here to prevent. Once a day by schedule rather than through
+    ops_watchdog.report(), whose state does not survive between lambdas and
+    would repeat the alert on every cold start.
+    Auth: optional `Authorization: Bearer ${CRON_SECRET}` when CRON_SECRET is set.
+    """
+    expected = os.environ.get("CRON_SECRET", "")
+    if expected and h.headers.get("Authorization", "") != f"Bearer {expected}":
+        _json_response(h, 401, {"error": "Unauthorized"})
+        return
+    try:
+        import book_board
+        board = book_board.load()
+        summary = book_board.digest(board)
+        if summary and not _alert_ops(summary, f"📚 *{summary}*\n\n"
+                                               "Open printosky.com/admin → Book Orders."):
+            logger.error("book-board digest could not be sent")
+            _json_response(h, 500, {"error": "digest could not be sent", "late": board["late"]})
+            return
+        # Counts only: this body is printed in a public workflow log.
+        _json_response(h, 200, {"ok": True, "total": board["total"], "late": board["late"],
+                                "old": board["old"], "alerted": bool(summary)})
+    except Exception as exc:
+        logger.error("book-board cron error: %s", exc)
+        _json_response(h, 500, {"error": "book board could not be read"})
+
+
 def _handle_admin_courier_slips(h) -> None:
     """GET /admin/book-orders/courier-slips — branded A4-landscape courier slips
     + Thank-You insert for confirmed, undispatched orders (one per page, ready to
@@ -3974,6 +4007,11 @@ class handler(BaseHTTPRequestHandler):
             _handle_admin_book_orders_list(self)
             return
 
+        # Everything waiting on staff, across every stream (admin-only).
+        if self.path == "/admin/book-orders/board" or self.path.startswith("/admin/book-orders/board?"):
+            _handle_admin_book_board(self)
+            return
+
         # Returns / replacements list (admin-only).
         if self.path == "/admin/returns" or self.path.startswith("/admin/returns?"):
             _handle_admin_returns_list(self)
@@ -4034,6 +4072,9 @@ class handler(BaseHTTPRequestHandler):
         # ── Payment-review reminders to Anu (GitHub Actions cron) ─────────────
         if self.path == "/cron/waba-window" or self.path.startswith("/cron/waba-window?"):
             _handle_cron_waba_window(self)
+            return
+        if self.path == "/cron/book-board" or self.path.startswith("/cron/book-board?"):
+            _handle_cron_book_board(self)
             return
         if self.path == "/cron/payment-review-reminders" or self.path.startswith("/cron/payment-review-reminders?"):
             _handle_cron_payment_review_reminders(self)
@@ -4304,6 +4345,12 @@ class handler(BaseHTTPRequestHandler):
         )
         if _book_deliver:
             _handle_admin_book_order_deliver(self, _book_deliver.group(1))
+            return
+        _book_cancel = re.match(
+            r"^/admin/book-orders/([A-Za-z0-9\-]+)/cancel$", self.path,
+        )
+        if _book_cancel:
+            _handle_admin_book_order_cancel(self, _book_cancel.group(1))
             return
         _book_pack = re.match(
             r"^/admin/book-orders/([A-Za-z0-9\-]+)/pack$", self.path,

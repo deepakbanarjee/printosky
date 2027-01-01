@@ -454,6 +454,7 @@ def _handle_admin_operator_queue_list(h) -> None:
 
 def _handle_admin_book_orders_list(h) -> None:
     """GET /admin/book-orders[?status=collecting|awaiting_payment|payment_review|confirmed]
+    [&source=whatsapp|website|walk_in|divya|replacement]
     Returns book orders newest-first. Omit status (or 'all') for everything.
     """
     if not _auth_admin_pw(_admin_pw_from_request(h)):
@@ -463,12 +464,52 @@ def _handle_admin_book_orders_list(h) -> None:
     params = parse_qs(urlparse(h.path).query)
     status = params.get("status", [None])[0]
     status_filter = None if status in (None, "", "all") else status
+    source = params.get("source", [None])[0]
+    source_filter = None if source in (None, "", "all") else source
     try:
         from db_cloud import list_book_orders
-        rows = list_book_orders(status=status_filter, limit=200)
+        rows = list_book_orders(status=status_filter, limit=200,
+                                source=source_filter, strict=True)
         _json_response(h, 200, {"rows": rows, "count": len(rows)})
     except Exception as exc:
         logger.error("book-orders list error: %s", exc)
+        _json_response(h, 500, {"error": str(exc)})
+
+
+def _handle_admin_book_board(h) -> None:
+    """GET /admin/book-orders/board — everything waiting on staff, every stream.
+
+    A failed read is a 500, never an empty board. See book_board.py.
+    """
+    if not _auth_admin_pw(_admin_pw_from_request(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+    try:
+        import book_board
+        _json_response(h, 200, book_board.load())
+    except Exception as exc:
+        logger.error("book board error: %s", exc)
+        _json_response(h, 500, {"error": str(exc)})
+
+
+def _handle_admin_book_order_cancel(h, order_code: str) -> None:
+    """POST /admin/book-orders/<code>/cancel — close an order nobody paid for.
+
+    Refused once any payment has been sent in, verified or not: that needs a
+    decision on the money first. The customer is not messaged.
+    """
+    if not _auth_admin_pw(_admin_pw_from_request(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+    try:
+        from db_cloud import cancel_unpaid_book_order
+        if not cancel_unpaid_book_order(order_code):
+            _json_response(h, 409, {"error": "Not cancelled: this order has a payment "
+                                             "against it, or is no longer unpaid. Refresh and check."})
+            return
+        _json_response(h, 200, {"ok": True})
+    except Exception as exc:
+        logger.error("book-order cancel error: %s", exc)
         _json_response(h, 500, {"error": str(exc)})
 
 

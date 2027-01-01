@@ -1,0 +1,33 @@
+name: Printosky late book orders
+
+# Once a day, tell the owner which book orders are running late, across every
+# stream: a payment nobody has checked, a book not packed, a parcel not
+# collected, an unpaid website order nobody chased. Silent when nothing is.
+#
+# The rules are in book_board.py and are the same ones the admin board shows.
+#
+# The step fails on a non-200: the endpoint answers 500 when the board cannot be
+# read or the message cannot be sent, so "no message" means "nothing late".
+on:
+  schedule:
+    - cron: "40 4 * * *"    # 04:40 UTC = 10:10 IST, once the shop is open
+  workflow_dispatch: {}       # allow manual run from the Actions tab
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Late book orders
+        run: |
+          echo "Checking the book-order board..."
+          code=$(curl -s -o /tmp/board.json -w "%{http_code}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://printosky.vercel.app/cron/book-board")
+          echo "HTTP $code"; cat /tmp/board.json || true
+          echo ""
+          if [ "$code" != "200" ]; then
+            echo "::error::book-order board check failed with HTTP $code"
+            exit 1
+          fi
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}

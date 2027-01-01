@@ -2170,17 +2170,84 @@ def get_book_order(order_code: str) -> dict:
         return {}
 
 
-def list_book_orders(status: str | None = None, limit: int = 100) -> list:
-    """List book orders, newest first. Optionally filter by status."""
+def list_book_orders(status: str | None = None, limit: int = 100,
+                     source: str | None = None, strict: bool = False) -> list:
+    """List book orders, newest first. Optionally filter by status and source.
+
+    `strict` re-raises a failed read. Pass it wherever the result is shown to
+    staff as a list: [] has to mean "no orders", not "the query failed".
+    """
     try:
         q = _client().table("book_orders").select("*")
         if status:
             q = q.eq("status", status)
+        if source:
+            q = q.eq("source", source)
         result = q.order("created_at", desc=True).limit(limit).execute()
         return result.data or []
     except Exception as exc:
         logger.error("list_book_orders error: %s", exc)
+        if strict:
+            raise
         return []
+
+
+# PostgREST returns at most this many rows however many are asked for, and does
+# not say it cut the list short, so anything that must be complete pages.
+_PAGE = 1000
+
+
+def _all_rows(build) -> list:
+    """Every row of a query. `build()` returns a fresh ordered query."""
+    rows: list = []
+    while True:
+        page = build().range(len(rows), len(rows) + _PAGE - 1).execute().data or []
+        rows.extend(page)
+        if len(page) < _PAGE:
+            return rows
+
+
+def book_board_orders(closed: tuple) -> list:
+    """Every book order not in a `closed` status. Raises on failure."""
+    return _all_rows(lambda: _client().table("book_orders").select("*")
+                     .not_.in_("status", list(closed)).order("id"))
+
+
+def pending_book_payments() -> dict:
+    """{order_code: when its oldest undecided payment arrived}. Raises on failure."""
+    rows = _all_rows(lambda: _client().table("book_payments")
+                     .select("id,order_code,created_at").eq("status", "pending").order("id"))
+    oldest: dict = {}
+    for r in rows:
+        oldest.setdefault(r.get("order_code"), r.get("created_at"))
+    return oldest
+
+
+def book_board_returns() -> list:
+    """Every return/replacement. Raises on failure."""
+    return _all_rows(lambda: _client().table("book_returns").select("*").order("id"))
+
+
+def cancel_unpaid_book_order(order_code: str) -> bool:
+    """Cancel an order no money has come in for. Raises on a failed read/write.
+
+    Returns False, changing nothing, if the order has moved on. The status and
+    amount are conditions of the UPDATE itself, so a payment that arrives
+    between staff opening the board and tapping Cancel wins.
+    """
+    pending = (_client().table("book_payments").select("id")
+               .eq("order_code", order_code).in_("status", ["pending", "verified"])
+               .limit(1).execute().data)
+    if pending:
+        return False
+    rows = (_client().table("book_orders")
+            .update({"status": "cancelled",
+                     "updated_at": datetime.now(timezone.utc).isoformat()})
+            .eq("order_code", order_code)
+            .in_("status", ["collecting", "awaiting_payment"])
+            .eq("amount_paid", 0)
+            .execute().data)
+    return bool(rows)
 
 
 def create_walk_in_order(order_code: str, name: str | None, phone: str | None,
