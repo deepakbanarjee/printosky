@@ -173,6 +173,17 @@ changes that until a reconciliation source exists.
 
 ## 5. Can we make a custom QR per the calculated rate?
 
+> **Built, 2027-01-01.** `upi_intent.py`, live on both channels. The section
+> below is the reasoning that led to it; two things learned in the building are
+> worth keeping:
+>
+> - **The quiet zone is not decorative.** At a 3-module border the QR still
+>   renders and still looks correct, but spec-compliant decoders cannot locate
+>   the finder patterns at all — it simply never scans. `build_qr_png` uses 4,
+>   and a test pins it.
+> - **`segno` over `qrcode`:** pure Python, no Pillow, ~700 bytes a code, which
+>   matters on a Vercel cold start.
+
 **Yes — and it is the single highest-value change available.** A UPI QR is just
 a QR encoding of a `upi://pay?…` intent string, and the spec carries both the
 amount and a reference field:
@@ -303,19 +314,43 @@ two of three streams cannot sell the book.
   and the phone number, so it stops being a dead end.
 - Add pre-booking to the WhatsApp and teacher paths, matching #148.
 
-**Phase 2 — one payee, one QR builder (one day).**
-- Retire the PhonePe QR for books; everything to the SIB merchant handle.
-- One helper builds the `upi://` intent from an order. Unit-test the string.
-- **Gate:** one real test payment, then check whether `tr` comes back on the
-  statement. Report before going further.
+**Phase 2 — one payee, one QR builder. Built.**
+- `upi_intent.py` builds `upi://pay?…&am=…&tr=<order code>` against one payee
+  (`UPI_PAYEE_VPA`, the SIB merchant handle). It raises rather than returning a
+  half-built string: a payment link wrong in a way nobody notices is worse than
+  no link, because the customer pays and believes they are done.
+- **Still gated:** one real test payment, to see whether `tr` comes back on the
+  SIB daily statement. Until someone has looked, `tr` is a hope, not a fact.
+  The amount lock and the note stand on their own either way.
 
-**Phase 3 — deliver the QR down every channel (one day).**
-- Web: replace the static QR with a Pay button plus a generated QR fallback.
-- WhatsApp: per-order QR image in place of the static asset.
-- Drop the "type your UPI transaction ID" requirement to optional once the
-  amount is locked and the reference is ours.
+**Phase 3 — deliver the QR down every channel. Built.**
+- Web: a tappable Pay button above a generated, amount-locked QR. On a phone
+  that beats asking someone to scan a code on the screen they are holding.
+- WhatsApp: per-order QR at the amount being asked for. The pre-booking path
+  passes the booking, not the grand total, so the code and the caption can no
+  longer disagree.
+- Both fall back to the static QR if the intent cannot be built, and both alert
+  when they do — a customer on that fallback is back to the old failure.
+- The UPI transaction ID is now optional: a payment screenshot is accepted
+  instead, on the website as well as WhatsApp.
 
-**Phase 4 — one board (half a day).**
+**Phase 3a — capture what arrives by phone and by forward. Built.**
+- Staff screenshot the chat; `chat_capture.py` reads name, phone, address, PIN
+  and copies out of it and fills the existing new-order form. Nothing is saved
+  until staff confirm — vision extraction of a Malayalam address is good, not
+  perfect, and an address nobody read is a parcel that comes back.
+- Values that cannot be what they claim are dropped *and named*, so the field
+  reads as unfinished rather than done. A missing copy count stays 0 rather
+  than becoming 1.
+
+**Phase 3b — keep the verifier reachable. Built.**
+- Meta delivers free-form WhatsApp only within 24h of the recipient's last
+  message. Every payment screenshot and Full/Part prompt sent to Anu is
+  free-form, so when her window shuts verification stops — while the sends
+  still report success. An hourly sweep nudges her before it closes, through
+  the approved template, and alerts loudly once it has.
+
+**Phase 4 — one board (half a day). Not built.**
 - Source column and per-source filters on the Book Orders page.
 - A single "needs attention" count covering every stream, on the same fail-loud
   contract as `ops_watchdog`.
