@@ -948,7 +948,11 @@ def _handle_admin_book_order_create(h, body) -> None:
             try:
                 import book_bot
                 caption = book_bot._prebook_caption(row, booking) if prebook else None
-                book_bot._send_qr(phone, row, caption)
+                # Lock the QR to what is actually being asked for. A pre-booking
+                # collects the booking now and the balance at purchase, so
+                # encoding the grand total would over-ask by hundreds.
+                book_bot._send_qr(phone, row, caption,
+                                  amount=booking if prebook else None)
             except Exception as qr_exc:
                 logger.warning("walk-in QR send failed for %s: %s", code, qr_exc)
     except Exception as exc:

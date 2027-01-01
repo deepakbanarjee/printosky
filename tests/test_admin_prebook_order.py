@@ -53,8 +53,8 @@ def _create(monkeypatch, body):
 
     import book_bot
     monkeypatch.setattr(book_bot, "_send_qr",
-                        lambda phone, order, caption=None: qr.update(
-                            phone=phone, caption=caption) or True)
+                        lambda phone, order, caption=None, amount=None: qr.update(
+                            phone=phone, caption=caption, amount=amount) or True)
 
     h = _FakeHandler()
     ha._handle_admin_book_order_create(h, json.dumps(body).encode())
@@ -84,7 +84,10 @@ def test_the_customer_is_asked_for_the_booking_not_the_total(patched):
     _, _, qr = _create(patched, {**BASE, "prebook": True})
     assert qr["phone"] == "9744851875"
     assert "\u20b9200" in qr["caption"]
-    assert "\u20b9575" not in qr["caption"]
+    assert "\u20b9600" not in qr["caption"]
+    # The QR itself must be locked to the booking too. A caption saying \u20b9200
+    # over a code that asks for \u20b9600 is worse than either alone.
+    assert qr["amount"] == 200
 
 
 def test_collected_by_is_overridden_even_if_staff_send_oxygen(patched):
@@ -121,5 +124,7 @@ def test_an_ordinary_courier_order_still_confirms(patched):
 
 def test_a_pending_walk_in_still_gets_the_full_amount_caption(patched):
     _, _, qr = _create(patched, {**BASE, "payment_collected_by": "pending"})
-    # Not a pre-booking: no caption override, so book_bot quotes grand_total.
+    # Not a pre-booking: no caption or amount override, so book_bot quotes
+    # and encodes grand_total.
     assert qr["caption"] is None
+    assert qr["amount"] is None

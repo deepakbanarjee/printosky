@@ -45,6 +45,13 @@
     .hp { position:absolute; left:-9999px; }
     button.btn { display:block; width:100%; border:0; cursor:pointer; font:inherit; font-weight:800; }
     button.btn:disabled { opacity:.6; }
+    .paynow { display:block; background:#5f259f; margin-top:0; margin-bottom:14px; }
+    .paynow small { display:block; font-weight:600; opacity:.85; font-size:.8rem; }
+    .orscan { color:#4a6b59; font-size:.85rem; margin:14px 0 4px; }
+    .proof { margin-top:18px; border-top:1px solid #d8ece1; padding-top:14px; }
+    .proof input[type=file] { width:100%; font:inherit; margin-top:6px; }
+    .shot { display:block; max-width:170px; border-radius:8px; margin:10px 0; }
+    .either { color:#4a6b59; font-size:.85rem; margin:12px 0 0; }
     #msg { margin-top:12px; font-weight:600; color:#b3261e; text-align:center; }
     #msg.ok { color:#128040; }
     .step2 { margin-top:26px; border-top:2px solid #3ecf82; padding-top:18px; text-align:left; }
@@ -94,11 +101,21 @@
       </div>
       <h3>Pay <span id="amount"></span> to confirm</h3>
       <div class="pay">
-        <img src="assets/pay-sib-qr.png" alt="UPI QR code for Oxygen Students Paradise" width="600" height="600">
-        <p>UPI ID<br><strong class="copy">bhqr.2323001A@sib</strong></p>
+        <a class="btn paynow" id="paynow" href="#" style="display:none">Pay ₹<span id="amount2"></span> now
+          <small>Opens GPay, PhonePe or Paytm with the amount filled in</small></a>
+        <p class="orscan" id="orscan" style="display:none">or scan this code</p>
+        <img id="qr" src="assets/pay-sib-qr.png" alt="UPI QR code for Oxygen Students Paradise" width="600" height="600">
+        <p>UPI ID<br><strong class="copy" id="vpa">bhqr.2323001A@sib</strong></p>
         <p>GPay number<br><strong class="copy">9072034907</strong></p>
       </div>
-      <label>UPI transaction ID (after paying)<input name="payment_ref" autocomplete="off" required></label>
+      <label>UPI transaction ID (after paying)<input name="payment_ref" autocomplete="off"></label>
+      <div class="proof">
+        <label>Or send a screenshot of the payment
+          <input type="file" name="proof" id="proof" accept="image/*">
+        </label>
+        <img id="shot" class="shot" alt="" style="display:none">
+      </div>
+      <p class="either">Either one is enough — whichever is easier.</p>
       <button class="btn" type="submit">I have paid</button>
       <p id="msg2" role="alert"></p>
       <p class="help">Trouble with the payment? We have your booking — call 94469 03907 and we will take it from there.</p>
@@ -149,6 +166,7 @@
         code = j.order_code;
         document.getElementById('code').textContent = code;
         document.getElementById('amount').textContent = '\u20b9' + j.booking;
+        showPay(j);
         f.style.display = 'none';
         payForm.style.display = 'block';
         payForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -156,17 +174,86 @@
       }, function (text) { btn.disabled = false; msg.textContent = text; });
     });
 
-    // Step 2 — the UPI reference against that booking.
+    // The amount-locked intent, when the server could build one. If it could
+    // not, the page keeps the printed QR it shipped with: the customer types
+    // the amount, which is how this worked before, rather than seeing nothing.
+    function showPay(j) {
+      if (j.pay_qr) { document.getElementById('qr').src = j.pay_qr; }
+      if (j.pay_vpa) { document.getElementById('vpa').textContent = j.pay_vpa; }
+      if (!j.pay_link) { return; }
+      var a = document.getElementById('paynow');
+      a.href = j.pay_link;
+      document.getElementById('amount2').textContent = j.booking;
+      a.style.display = 'block';
+      document.getElementById('orscan').style.display = 'block';
+    }
+
+    // Shrink the screenshot in the browser. Phone screenshots run to several
+    // MB, which is past what the function will accept, and the detail that
+    // matters — the amount and the reference — survives 1600px easily.
+    function shrink(file, done, fail) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var max = 1600, w = img.width, h = img.height;
+        if (w > max || h > max) { var r = Math.min(max / w, max / h); w = Math.round(w * r); h = Math.round(h * r); }
+        var c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        try { done(c.toDataURL('image/jpeg', 0.8).split(',')[1], 'image/jpeg'); }
+        catch (err) { fail(); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); fail(); };
+      img.src = url;
+    }
+
+    var shotB64 = '', shotMime = '';
+    document.getElementById('proof').addEventListener('change', function (e) {
+      var file = e.target.files && e.target.files[0], shot = document.getElementById('shot');
+      shotB64 = ''; shotMime = ''; shot.style.display = 'none';
+      if (!file) { return; }
+      msg2.className = ''; msg2.textContent = '';
+      shrink(file, function (b64, mime) {
+        shotB64 = b64; shotMime = mime;
+        shot.src = 'data:' + mime + ';base64,' + b64;
+        shot.style.display = 'block';
+      }, function () {
+        // Say so rather than letting them submit an empty screenshot and be
+        // told later that nothing arrived.
+        msg2.textContent = 'We could not read that image. Please try another, '
+          + 'or enter the UPI transaction ID instead.';
+      });
+    });
+
+    // Step 2 — the reference, or the screenshot, against that booking.
     payForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      msg2.className = ''; msg2.textContent = ''; payBtn.disabled = true;
-      post('/order/book/payment', { order_code: code, payment_ref: payForm.payment_ref.value },
-        function () {
-          payForm.style.display = 'none';
-          document.getElementById('code2').textContent = code;
-          document.getElementById('done').style.display = 'block';
-        },
-        function (text) { payBtn.disabled = false; msg2.textContent = text; });
+      msg2.className = ''; msg2.textContent = '';
+      var ref = payForm.payment_ref.value.trim();
+      if (!ref && !shotB64) {
+        msg2.textContent = 'Please enter the UPI transaction ID, or attach a '
+          + 'screenshot of the payment.';
+        return;
+      }
+      payBtn.disabled = true;
+      function finish() {
+        payForm.style.display = 'none';
+        document.getElementById('code2').textContent = code;
+        document.getElementById('done').style.display = 'block';
+      }
+      if (!ref) {
+        post('/order/book/proof',
+          { order_code: code, image_b64: shotB64, mime_type: shotMime },
+          finish, function (text) { payBtn.disabled = false; msg2.textContent = text; });
+        return;
+      }
+      post('/order/book/payment', { order_code: code, payment_ref: ref }, function () {
+        // The reference is what confirms the order, so it decides the outcome.
+        // A screenshot alongside it is extra evidence: if it fails to upload,
+        // the order still stands and nobody needs to be told.
+        if (!shotB64) { finish(); return; }
+        post('/order/book/proof',
+          { order_code: code, image_b64: shotB64, mime_type: shotMime }, finish, finish);
+      }, function (text) { payBtn.disabled = false; msg2.textContent = text; });
     });
   })();
   </script>

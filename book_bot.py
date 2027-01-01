@@ -389,16 +389,62 @@ def _prebook_caption(order: dict, booking: float) -> str:
     )
 
 
-def _send_qr(phone: str, order: dict, caption: str | None = None) -> bool:
+def report(check: str, ok: bool, detail: str = "") -> None:
+    """ops_watchdog.report, but it can never take a customer down with it.
+
+    Imported lazily and swallowed on failure on purpose. Every caller here sits
+    on the payment path; an alerting fault must not stop someone paying. The
+    failure it would have reported is still in the log above this line.
+    """
     try:
-        with open(_QR_PATH, "rb") as f:
-            data = f.read()
+        from ops_watchdog import report as _report
+        _report(check, ok, detail)
+    except Exception as exc:                # pragma: no cover - alerting only
+        logger.warning("ops_watchdog.report(%s, ok=%s) raised: %s", check, ok, exc)
+
+
+def _order_qr(order: dict, amount: float) -> tuple[bytes, str]:
+    """PNG for this order at this amount, and the filename to send it under.
+
+    Falls back to the static shop QR if the intent cannot be built, because a
+    customer waiting to pay is better served by a code that works than by
+    silence — but that fallback asks for no particular amount and carries no
+    order reference, which is the whole problem this replaced. So it alerts.
+    """
+    code = order.get("order_code") or ""
+    try:
+        import upi_intent
+        png = upi_intent.build_qr_png(upi_intent.build_intent(code, amount))
+        report("books.upi_qr", True, "per-order payment QRs are being generated")
+        return png, f"printosky-{upi_intent.clean_reference(code)}.png"
     except Exception as exc:
-        logger.error("book_bot: cannot read QR asset %s: %s", _QR_PATH, exc)
+        report("books.upi_qr", False,
+               f"could not build the payment QR for {code} (₹{amount:.0f}): {exc}. "
+               "Falling back to the static shop QR, which names no amount and no "
+               "order — payments sent against it cannot be matched automatically.")
+        with open(_QR_PATH, "rb") as f:
+            return f.read(), "printosky-payment-qr-v2.png"
+
+
+def _send_qr(phone: str, order: dict, caption: str | None = None,
+             amount: float | None = None) -> bool:
+    """Send the payment QR for `order`, locked to `amount`.
+
+    `amount` is what is being asked for NOW, which for a pre-booking is the
+    booking and not the order total. It defaults to the grand total, which is
+    what every caller but the pre-booking path wants.
+    """
+    if amount is None:
+        amount = _order_totals(order)["grand_total"]
+    try:
+        data, filename = _order_qr(order, amount)
+    except Exception as exc:
+        logger.error("book_bot: cannot build or read any QR for %s: %s",
+                     order.get("order_code"), exc)
         return False
     try:
         from whatsapp_notify import send_file
-        ok = send_file(phone, data, "image/png", "printosky-payment-qr-v2.png",
+        ok = send_file(phone, data, "image/png", filename,
                        caption=caption or _payment_caption(order))
         if ok:
             try:

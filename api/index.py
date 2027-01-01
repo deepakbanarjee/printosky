@@ -4436,6 +4436,10 @@ class handler(BaseHTTPRequestHandler):
             from api.handlers_webbook import _handle_web_book_payment
             _handle_web_book_payment(self, body)
             return
+        if self.path == "/order/book/proof":
+            from api.handlers_webbook import _handle_web_book_proof
+            _handle_web_book_proof(self, body)
+            return
         if self.path == "/order/book-service":
             _handle_order_book_service(self, body)
             return
