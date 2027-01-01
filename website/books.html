@@ -47,6 +47,11 @@
     button.btn:disabled { opacity:.6; }
     #msg { margin-top:12px; font-weight:600; color:#b3261e; text-align:center; }
     #msg.ok { color:#128040; }
+    .step2 { margin-top:26px; border-top:2px solid #3ecf82; padding-top:18px; text-align:left; }
+    .saved { background:#eefaf3; border:1.5px solid #3ecf82; border-radius:12px; padding:14px; text-align:center; margin-bottom:16px; }
+    .saved .code { display:block; font-size:1.2rem; font-weight:800; color:#6f2580; word-break:break-all; margin-top:4px; }
+    .done { text-align:center; }
+    .done h3 { margin-bottom:10px; }
     .help { margin-top:16px; }
     footer { margin-top:auto; }
   </style>
@@ -76,45 +81,92 @@
       </fieldset>
       <label>Copies<input name="copies" type="number" min="1" max="20" value="1" required></label>
       <p class="total" id="total" aria-live="polite"></p>
+      <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <button class="btn" type="submit">Place my booking</button>
+      <p id="msg" role="alert"></p>
+    </form>
+
+    <form id="pay" class="step2" style="display:none">
+      <div class="saved">
+        <strong>Your booking is placed.</strong>
+        <span class="code" id="code"></span>
+        <span id="keep">Keep this number. Now pay to confirm it.</span>
+      </div>
+      <h3>Pay <span id="amount"></span> to confirm</h3>
       <div class="pay">
-        <p><strong>Pay the booking amount by UPI</strong></p>
         <img src="assets/pay-sib-qr.png" alt="UPI QR code for Oxygen Students Paradise" width="600" height="600">
         <p>UPI ID<br><strong class="copy">bhqr.2323001A@sib</strong></p>
         <p>GPay number<br><strong class="copy">9072034907</strong></p>
       </div>
       <label>UPI transaction ID (after paying)<input name="payment_ref" autocomplete="off" required></label>
-      <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button class="btn" type="submit">Book my copy</button>
-      <p id="msg" role="alert"></p>
+      <button class="btn" type="submit">I have paid</button>
+      <p id="msg2" role="alert"></p>
+      <p class="help">Trouble with the payment? We have your booking — call 94469 03907 and we will take it from there.</p>
     </form>
+
+    <div id="done" class="done step2" style="display:none">
+      <h3>Thank you!</h3>
+      <p>Booking <strong id="code2"></strong> received.</p>
+      <p>We will check your payment and confirm your copy.</p>
+    </div>
     <p class="help">Questions? Call 94469 03907</p>
   </main>
   <footer><a href="/">© 2027 Printosky · Thrissur</a></footer>
   <script>
   (function () {
-    var f = document.getElementById('order'), total = document.getElementById('total'),
-        msg = document.getElementById('msg'), btn = f.querySelector('button');
+    var API = 'https://printosky.vercel.app',
+        f = document.getElementById('order'), payForm = document.getElementById('pay'),
+        total = document.getElementById('total'), msg = document.getElementById('msg'),
+        msg2 = document.getElementById('msg2'), btn = f.querySelector('button'),
+        payBtn = payForm.querySelector('button'), code = '';
+
     function show() {
       var n = Math.min(20, Math.max(1, parseInt(f.copies.value, 10) || 1));
-      total.textContent = 'Booking amount: ₹' + (n * 100);
+      total.textContent = 'Booking amount: \u20b9' + (n * 100);
     }
     f.copies.addEventListener('input', show); show();
+
+    function post(path, data, ok, fail) {
+      fetch(API + path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j.ok) throw new Error(j.error);
+        ok(j);
+      }).catch(function (err) {
+        fail(err instanceof TypeError || !err.message
+          ? 'Could not reach us. Please try again, or call 94469 03907.' : err.message);
+      });
+    }
+
+    // Step 1 — details only. The booking is saved before any money is asked for,
+    // so a customer who stops at the payment step is still a real order we hold.
     f.addEventListener('submit', function (e) {
       e.preventDefault();
       var data = {};
       new FormData(f).forEach(function (v, k) { data[k] = v; });
       msg.className = ''; msg.textContent = ''; btn.disabled = true;
-      fetch('https://printosky.vercel.app/order/book', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        if (!j.ok) throw new Error(j.error);
-        f.reset(); show(); msg.className = 'ok';
-        msg.textContent = 'Order ' + j.order_code + ' received. We will check your payment and confirm your booking.';
-      }).catch(function (err) {
-        btn.disabled = false;
-        msg.textContent = err instanceof TypeError || !err.message
-          ? 'Could not reach us. Please try again, or call 94469 03907.' : err.message;
-      });
+      post('/order/book', data, function (j) {
+        code = j.order_code;
+        document.getElementById('code').textContent = code;
+        document.getElementById('amount').textContent = '\u20b9' + j.booking;
+        f.style.display = 'none';
+        payForm.style.display = 'block';
+        payForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        payForm.payment_ref.focus({ preventScroll: true });
+      }, function (text) { btn.disabled = false; msg.textContent = text; });
+    });
+
+    // Step 2 — the UPI reference against that booking.
+    payForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      msg2.className = ''; msg2.textContent = ''; payBtn.disabled = true;
+      post('/order/book/payment', { order_code: code, payment_ref: payForm.payment_ref.value },
+        function () {
+          payForm.style.display = 'none';
+          document.getElementById('code2').textContent = code;
+          document.getElementById('done').style.display = 'block';
+        },
+        function (text) { payBtn.disabled = false; msg2.textContent = text; });
     });
   })();
   </script>

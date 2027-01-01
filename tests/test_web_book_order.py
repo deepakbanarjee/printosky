@@ -1,44 +1,70 @@
 import json
 
+import pytest
+
 import api.handlers_webbook as wb
 import api.index as api_mod
 import book_catalog as bc
 
+# Step 1 asks for details only — no payment reference.
 GOOD = {"name": "Asha", "phone": "+91 98470 00000", "address": "House 1, Thriprayar, Thrissur",
-        "pincode": "680566", "copies": "3", "ship_by": "courier", "payment_ref": "412345678901"}
+        "pincode": "680566", "copies": "3", "ship_by": "courier"}
+CODE = "XTR-20270101-ABCDEF01"
 
 
-def _post(monkeypatch, data, existing=""):
+@pytest.fixture(autouse=True)
+def _quiet_watchdog(monkeypatch):
+    """Keep the alert plumbing out of the unit tests; it has its own below."""
+    monkeypatch.setattr(wb, "report", lambda *a, **k: False)
+    wb._hits.clear()
+    wb._recent.clear()
+
+
+def _post(monkeypatch, data, existing="", created={"ok": 1}):
     seen, row = {}, {}
     monkeypatch.setattr(api_mod, "_json_response", lambda h, s, p: seen.update(status=s, **p))
     monkeypatch.setattr(wb.db_cloud, "find_book_order_by_payment_ref", lambda r: existing)
-    monkeypatch.setattr(wb.db_cloud, "create_book_order", lambda *a, **k: {"ok": 1})
+    monkeypatch.setattr(wb.db_cloud, "create_book_order", lambda *a, **k: created)
     monkeypatch.setattr(wb.db_cloud, "update_book_order", lambda c, **f: row.update(f) or True)
     monkeypatch.setattr(wb.db_cloud, "add_book_payment", lambda *a: {"id": 1})
     monkeypatch.setattr(wb, "_alert_staff", lambda *a: None)
-    wb._hits.clear()
     wb._handle_web_book_order(type("H", (), {"headers": {}})(), json.dumps(data).encode())
     return seen, row
 
 
-def test_order_is_saved_unpaid_with_server_side_prices(monkeypatch):
+def _pay(monkeypatch, data, order=None, existing=""):
+    seen, row = {}, {}
+    stored = {"source": "website", "status": "awaiting_payment", "name": "Asha",
+              "items": {"aksharathelicham": 3}} if order is None else order
+    monkeypatch.setattr(api_mod, "_json_response", lambda h, s, p: seen.update(status=s, **p))
+    monkeypatch.setattr(wb.db_cloud, "get_book_order", lambda c: stored)
+    monkeypatch.setattr(wb.db_cloud, "find_book_order_by_payment_ref", lambda r: existing)
+    monkeypatch.setattr(wb.db_cloud, "update_book_order", lambda c, **f: row.update(f) or True)
+    monkeypatch.setattr(wb.db_cloud, "add_book_payment", lambda *a: {"id": 1})
+    monkeypatch.setattr(wb, "_alert_staff", lambda *a: None)
+    wb._handle_web_book_payment(type("H", (), {"headers": {}})(), json.dumps(data).encode())
+    return seen, row
+
+
+# ── Step 1: details ──────────────────────────────────────────────────────────
+
+def test_order_is_active_before_any_payment_is_asked_for(monkeypatch):
     seen, row = _post(monkeypatch, {**GOOD, "grand_total": 1})
     assert seen["status"] == 200
+    assert seen["order_code"].startswith("XTR-")
     assert seen["booking"] == 300
-    assert row["grand_total"] == 865  # 3 x 250 + 75 + 40
-    assert row["status"] == "payment_review"
+    assert row["grand_total"] == 865  # 3 x 250 + 75 + 40, computed here not sent
+    assert row["status"] == "awaiting_payment"
     assert row["payment_collected_by"] == "pending"
-    assert row["payment_ref"] == "412345678901"
     assert row["commission"] == 150
+    assert "payment_ref" not in row
 
 
-def test_bad_input_and_reused_payment_are_refused(monkeypatch):
-    for change in ({"phone": "123"}, {"pincode": "1"}, {"copies": 0}, {"payment_ref": ""},
-                   {"website": "spam"}):
+def test_details_are_checked_and_the_honeypot_is_dropped(monkeypatch):
+    for change in ({"phone": "123"}, {"pincode": "1"}, {"copies": 0},
+                   {"name": ""}, {"address": "x"}, {"ship_by": ""}, {"website": "spam"}):
         seen, row = _post(monkeypatch, {**GOOD, **change})
         assert seen["status"] == 400 and not row, change
-    seen, row = _post(monkeypatch, GOOD, existing="XTR-1")
-    assert seen["status"] == 409 and not row
 
 
 def test_india_post_adds_15_and_is_not_counted_as_a_book(monkeypatch):
@@ -47,6 +73,88 @@ def test_india_post_adds_15_and_is_not_counted_as_a_book(monkeypatch):
     assert row["grand_total"] == 880
     # 2 copies are 900 g: still inside the first kg
     assert bc.courier_charge({"aksharathelicham": 2}) == 75
+
+
+def test_an_order_that_cannot_be_saved_alerts_instead_of_vanishing(monkeypatch):
+    told = []
+    monkeypatch.setattr(wb, "report", lambda check, ok, detail="", **k: told.append((check, ok, detail)))
+    seen, row = _post(monkeypatch, GOOD, created=None)
+    assert seen["status"] == 500 and not row
+    saves = [t for t in told if t[0] == "webbook.save"]
+    assert saves and saves[-1][1] is False
+    # the alert has to carry enough to phone the customer back
+    assert "Asha" in saves[-1][2] and "9847000000" in saves[-1][2]
+
+
+# ── Step 2: the payment reference ────────────────────────────────────────────
+
+def test_payment_ref_moves_the_order_to_review(monkeypatch):
+    seen, row = _pay(monkeypatch, {"order_code": CODE, "payment_ref": "412345678901"})
+    assert seen["status"] == 200
+    assert seen["booking"] == 300
+    assert row["status"] == "payment_review"
+    assert row["payment_ref"] == "412345678901"
+    assert row["payment_mode"] == "upi"
+
+
+def test_a_payment_already_on_another_order_is_refused(monkeypatch):
+    seen, row = _pay(monkeypatch, {"order_code": CODE, "payment_ref": "412345678901"},
+                     existing="XTR-20261231-00000001")
+    assert seen["status"] == 409 and not row
+
+
+def test_unknown_or_non_web_orders_are_refused(monkeypatch):
+    seen, row = _pay(monkeypatch, {"order_code": CODE, "payment_ref": "412345678901"}, order={})
+    assert seen["status"] == 404 and not row
+    seen, row = _pay(monkeypatch, {"order_code": "nonsense", "payment_ref": "412345678901"})
+    assert seen["status"] == 400 and not row
+
+
+def test_paying_twice_is_not_an_error_for_the_customer(monkeypatch):
+    seen, row = _pay(monkeypatch, {"order_code": CODE, "payment_ref": "412345678901"},
+                     order={"source": "website", "status": "payment_review",
+                            "payment_ref": "412345678901", "items": {"aksharathelicham": 1}})
+    assert seen["status"] == 200 and seen["already"] is True and not row
+
+
+# ── The reference itself ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("pasted, want", [
+    ("412345678901", "412345678901"),            # bare UTR
+    (" 4123 4567 8901 ", "412345678901"),        # space-grouped, as GPay shows it
+    ("4123-4567-8901", "412345678901"),          # hyphen-grouped
+    ("UPI Ref No. 412345678901", "412345678901"),  # the whole label, pasted
+    ("CICAGIT84PMJKQ", "CICAGIT84PMJKQ"),        # alphanumeric reference
+    ("cicagit84pmjkq", "CICAGIT84PMJKQ"),        # lowercased by the keyboard
+    ("T2401151230456789012", "T2401151230456789012"),
+])
+def test_references_people_actually_paste_are_accepted(pasted, want):
+    assert wb.clean_payment_ref(pasted) == want
+
+
+@pytest.mark.parametrize("junk", ["", "   ", "1234", "-", "n/a", "x" * 41])
+def test_references_that_cannot_be_one_are_still_refused(junk):
+    assert wb.clean_payment_ref(junk) == ""
+
+
+# ── Refusals are never silent ────────────────────────────────────────────────
+
+def test_a_run_of_refusals_raises_an_alert(monkeypatch):
+    told = []
+    monkeypatch.setattr(wb, "report", lambda check, ok, detail="", **k: told.append((ok, detail)))
+    for _ in range(wb._REJECT_MIN_RUN):
+        wb.note_outcome("payment_ref")
+    assert told[-1][0] is False
+    assert "refused" in told[-1][1]
+
+
+def test_orders_getting_through_keep_the_check_healthy(monkeypatch):
+    told = []
+    monkeypatch.setattr(wb, "report", lambda check, ok, detail="", **k: told.append(ok))
+    wb.note_outcome("payment_ref")
+    for _ in range(4):
+        wb.note_outcome("ok")
+    assert told[-1] is True
 
 
 def test_prebooking_is_not_confirmed_until_paid_in_full(monkeypatch):
