@@ -491,9 +491,6 @@ def test_a_stale_list_row_from_before_the_change_still_works(fake):
     assert db.sessions[PHONE]["step"] == "book_address"
 
     book_bot.maybe_handle_book(PHONE, ADDR)              # book_address step
-    assert db.sessions[PHONE]["step"] == "book_dtdc"
-
-    book_bot.maybe_handle_book(PHONE, "dtdc_skip")       # book_dtdc step
     assert db.sessions[PHONE]["step"] == "book_phone"
     assert sent["buttons"][-1] == ["ph_yes", "ph_edit"]
 
@@ -598,7 +595,6 @@ def _drive_to_summary(db):
     book_bot.maybe_handle_book(PHONE, "qty_1")
     book_bot.maybe_handle_book(PHONE, "Priya Krishnan")   # book_name step
     book_bot.maybe_handle_book(PHONE, ADDR)               # book_address step
-    book_bot.maybe_handle_book(PHONE, "dtdc_skip")        # book_dtdc step (no preference)
     book_bot.maybe_handle_book(PHONE, "ph_yes")           # book_phone step
     assert db.sessions[PHONE]["step"] == "book_summary"
 
@@ -610,8 +606,8 @@ def test_edit_address(fake):
     code = _code(db)
     book_bot.maybe_handle_book(PHONE, "ord_edit")
     assert db.sessions[PHONE]["step"] == "book_edit"
-    # edit menu is now a list (5 options: name, books, address, dtdc, phone)
-    assert sent["list"][-1] == ["ed_name", "ed_books", "ed_addr", "ed_dtdc", "ed_phone"]
+    # edit menu is now a list (4 options: name, books, address, phone)
+    assert sent["list"][-1] == ["ed_name", "ed_books", "ed_addr", "ed_phone"]
 
     book_bot.maybe_handle_book(PHONE, "ed_addr")
     assert db.sessions[PHONE]["step"] == "book_edit_address"
@@ -667,7 +663,7 @@ def test_address_without_pincode_rejected(fake):
     assert db.sessions[PHONE]["step"] == "book_address"                # stayed
     assert any("PIN" in m for m in sent["text"])
     book_bot.maybe_handle_book(PHONE, "My house, MG Road, Thrissur 680001")  # with PIN
-    assert db.sessions[PHONE]["step"] == "book_dtdc"                  # advanced to dtdc
+    assert db.sessions[PHONE]["step"] == "book_phone"                 # advanced to phone
 
 
 @pytest.mark.unit
@@ -716,8 +712,8 @@ def test_pay_stage_edit_reopens_order(fake):
     book_bot.maybe_handle_book(PHONE, "pay_edit")
     assert db.sessions[PHONE]["step"] == "book_edit"
     assert db.orders[code]["status"] == "collecting"                 # reopened
-    # edit menu is now a list (5 options)
-    assert sent["list"][-1] == ["ed_name", "ed_books", "ed_addr", "ed_dtdc", "ed_phone"]
+    # edit menu is now a list (4 options)
+    assert sent["list"][-1] == ["ed_name", "ed_books", "ed_addr", "ed_phone"]
 
 
 # ── cancel / re-prompt / misc ─────────────────────────────────────────────────
@@ -1175,8 +1171,9 @@ def test_resume_from_staff_hold_uses_prev_step_and_clears_sos(fake):
                      name="A", address=ADDR,
                      session={"prev_step": "book_dtdc", "needs_human": True})
     book_bot.resume_order(PHONE)
-    assert sent["buttons"][-1] == ["dtdc_skip"]
-    assert db.sessions[PHONE]["step"] == "book_dtdc"
+    # The DTDC question is gone: a cart parked on it moves on to the phone step.
+    assert sent["buttons"][-1] == ["ph_yes", "ph_edit"]
+    assert db.sessions[PHONE]["step"] == "book_phone"
     assert db.sessions[PHONE]["needs_human"] is False
 
 
@@ -1709,7 +1706,7 @@ def test_frontloaded_address_in_name_step_is_captured(fake, no_llm):
     order = db.orders[code]
     assert order["name"] == "Manoj Nadakkavu Cheramanglam"
     assert "678703" in (order["address"] or "")        # PIN retained
-    assert db.sessions[PHONE]["step"] == "book_dtdc"     # skipped the address nag
+    assert db.sessions[PHONE]["step"] == "book_phone"     # skipped the address nag
     assert not any("include your" in m.lower() and "pin" in m.lower()
                    for m in sent["text"])
 
@@ -1779,7 +1776,7 @@ def test_frontload_prefers_haiku_split_when_available(fake, monkeypatch):
     order = db.orders[code]
     assert order["name"] == "Manoj"                    # cleaner than deterministic
     assert order["address"] == "Nadakkavu, Cheramanglam, Palakkad, 678703"
-    assert db.sessions[PHONE]["step"] == "book_dtdc"
+    assert db.sessions[PHONE]["step"] == "book_phone"
 
 
 def test_llm_split_recombines_address_and_pincode(monkeypatch):
@@ -1850,5 +1847,84 @@ def test_edit_name_is_unaffected_by_frontload_capture(fake):
     # it should not overwrite the address or jump to the courier step.
     book_bot.maybe_handle_book(PHONE, _FRONTLOAD)
 
-    assert db.sessions[PHONE]["step"] != "book_dtdc"          # not the fast path
+    assert db.sessions[PHONE]["step"] != "book_phone"          # not the fast path
     assert db.orders[code]["address"] == "Old addr, Thrissur 680001"  # untouched
+
+
+# ── after the customer has paid: no more asking for the screenshot ────────────
+
+def _in_review(db, **over):
+    code = _make_awaiting_order(db, {"aksharathelicham": 2})
+    db.orders[code].update({"status": "payment_review", **over})
+    db.sessions[PHONE] = {"step": "book_pay"}
+    return code
+
+
+def _asks_for_proof(sent):
+    return [m for m in sent["text"] if "send a screenshot" in m.lower()] or sent["buttons"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("said", ["Hello", "Ok", "thanks", "ord_yes", "Paid", "no"])
+def test_a_customer_under_review_is_never_asked_for_the_screenshot_again(fake, said):
+    """The owner's own test order, 2 Jan 2027: screenshot, "Ok", screenshot..."""
+    db, sent = fake
+    code = _in_review(db)
+    book_bot.maybe_handle_book(PHONE, said)
+    assert not _asks_for_proof(sent)
+    assert db.orders[code]["status"] == "payment_review"
+    assert len(sent["text"]) == (0 if said in ("Ok", "thanks", "ord_yes") else 1)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("said", ["pay_edit", "pay_cancel", "please cancel"])
+def test_changing_an_order_after_paying_goes_to_a_person(fake, said):
+    db, sent = fake
+    code = _in_review(db)
+    book_bot.maybe_handle_book(PHONE, said)
+    assert db.orders[code]["status"] == "payment_review"
+    assert book_bot.HANDOFF_TEXT in sent["text"]
+
+
+@pytest.mark.integration
+def test_amount_credited_is_not_read_as_edit(fake):
+    db, sent = fake
+    code = _make_awaiting_order(db, {"aksharathelicham": 1})
+    db.sessions[PHONE] = {"step": "book_pay"}
+    book_bot.maybe_handle_book(PHONE, "Rs.325 credited")
+    assert db.orders[code]["status"] == "payment_review"
+
+
+@pytest.mark.integration
+def test_no_does_not_cancel_an_unpaid_order(fake):
+    db, sent = fake
+    code = _make_awaiting_order(db, {"aksharathelicham": 1})
+    db.sessions[PHONE] = {"step": "book_pay"}
+    book_bot.maybe_handle_book(PHONE, "No")
+    assert db.orders[code]["status"] == "awaiting_payment"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("step", ["book_pay", ""])
+@pytest.mark.parametrize("paid,due", [(0, 325), (100, 225)])
+def test_pay_resends_the_qr_for_what_is_owed(fake, monkeypatch, step, paid, due):
+    db, sent = fake
+    code = _make_awaiting_order(db, {"aksharathelicham": 1})
+    db.sessions[PHONE] = {"step": step}
+    if paid:
+        db.orders[code]["status"] = "partially_paid"
+        db.verify_book_payment(db.add_book_payment(code, None)["id"], paid)
+    asked = []
+    monkeypatch.setattr(book_bot, "_send_qr",
+                        lambda p, o, caption=None, amount=None: asked.append(amount) or True)
+    assert book_bot.maybe_handle_book(PHONE, "PAY") == []
+    assert asked == [due]
+
+
+@pytest.mark.unit
+def test_summary_offers_thudaroo_and_the_bot_never_asks_for_a_dtdc_centre(fake, monkeypatch):
+    shown = []
+    monkeypatch.setattr(book_bot, "_send_buttons", lambda p, b, btns, header=None: shown.append(btns))
+    book_bot._send_summary(PHONE, {"items": {"aksharathelicham": 1}, "phone": PHONE})
+    assert shown[0][0] == ("ord_yes", "✅ തുടരൂ")
+    assert not hasattr(book_bot, "_send_dtdc_prompt")
