@@ -1778,6 +1778,7 @@
         <button class="ctrl-btn" onclick="openCourierSlips()" title="Branded A4 courier slips + Thank-You insert — one per parcel, ready to print and stick on the package">🏷️ Courier slips</button>
         <button class="ctrl-btn" onclick="openManifestModal()" title="Upload the India Post booking receipt (PDF/photo) — auto-fills tracking numbers and marks orders dispatched">📄 Import courier list</button>
         <button class="ctrl-btn" onclick="openWalkInForm()">➕ New order</button>
+        <button class="ctrl-btn" onclick="openChatCapture()" title="Screenshot a WhatsApp chat and let Claude read the name, address and copies out of it. Nothing is saved until you check it.">📷 From chat</button>
         <button class="ctrl-btn" onclick="openDivyaStatement()">📊 Divya statement</button>
         <button class="ctrl-btn" onclick="runCartNudge()" title="Send a one-time WhatsApp reminder to customers who started an order but went quiet (carts idle up to 7 days; one nudge per cart)">📣 Nudge stuck carts</button>
         <button class="ctrl-btn" onclick="loadBookOrders()">↻ Refresh</button>
@@ -1798,6 +1799,13 @@
   <div id="walkin-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;align-items:center;justify-content:center">
     <div style="background:#fff;color:#1a2330;border-radius:12px;padding:20px;max-width:430px;width:92%;max-height:92vh;overflow:auto">
       <div style="font-weight:600;font-size:16px;margin-bottom:12px">➕ New book order (walk-in / in-store)</div>
+      <div id="wi-capture" style="display:none;margin-bottom:12px;padding:10px;border:1px dashed #bbb;border-radius:8px;background:#fafafa">
+        <div style="font-size:.85rem;margin-bottom:6px">📷 Read from a chat screenshot</div>
+        <input type="file" id="wi-shot" accept="image/*" style="font-size:.85rem;width:100%">
+        <div id="wi-shot-status" style="font-size:.8rem;color:#666;margin-top:6px"></div>
+        <div id="wi-shot-unclear" style="font-size:.8rem;color:#b45309;margin-top:4px"></div>
+        <div style="font-size:.78rem;color:#666;margin-top:6px">Check every field below before creating the order.</div>
+      </div>
       <div style="display:grid;gap:10px;font-size:.9rem">
         <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">Aksharathelicham <span style="color:#888">ML · ₹250</span>
           <input id="wi-ak" type="number" min="0" value="0" oninput="updateWiPreview()" style="width:60px;padding:4px;border:1px solid #ccc;border-radius:6px"></label>
@@ -6771,6 +6779,9 @@ function openWalkInForm() {
   document.getElementById('wi-handed').checked = false;   // default = courier order (ship); tick only for in-store handover
   onWiHanded();
   document.getElementById('wi-error').textContent = '';
+  // Opened as a plain new order, the capture strip stays hidden;
+  // openChatCapture() re-shows it.
+  document.getElementById('wi-capture').style.display = 'none';
   document.getElementById('walkin-modal').style.display = 'flex';
   updateWiPreview();
 }
@@ -6805,7 +6816,101 @@ function onWiPrebook() {
 
 function closeWalkInForm() { document.getElementById('walkin-modal').style.display = 'none'; }
 
-// Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync with backend constants.
+// ── read an order out of a chat screenshot ──────────────────────────────────
+// Orders that arrive by phone, or forwarded to a teacher's personal number,
+// exist only as a conversation someone has to retype, and retyping is where
+// addresses get mangled. This fills the form from a screenshot; staff then
+// check it and press create. Nothing is saved until they do.
+function openChatCapture() {
+  openWalkInForm();
+  var box = document.getElementById('wi-capture');
+  box.style.display = 'block';
+  document.getElementById('wi-shot').value = '';
+  document.getElementById('wi-shot-status').textContent = '';
+  document.getElementById('wi-shot-unclear').textContent = '';
+}
+
+function _shrinkShot(file, done, fail) {
+  var img = new Image(), url = URL.createObjectURL(file);
+  img.onload = function () {
+    URL.revokeObjectURL(url);
+    // 1600px keeps Malayalam script legible to the model while staying well
+    // inside the function's request-body limit.
+    var max = 1600, w = img.width, h = img.height;
+    if (w > max || h > max) { var r = Math.min(max / w, max / h); w = Math.round(w * r); h = Math.round(h * r); }
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    try { done(c.toDataURL('image/jpeg', 0.85).split(',')[1], 'image/jpeg'); }
+    catch (err) { fail(); }
+  };
+  img.onerror = function () { URL.revokeObjectURL(url); fail(); };
+  img.src = url;
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+  var input = document.getElementById('wi-shot');
+  if (!input) { return; }
+  input.addEventListener('change', function (e) {
+    var file = e.target.files && e.target.files[0];
+    var status = document.getElementById('wi-shot-status');
+    var unclear = document.getElementById('wi-shot-unclear');
+    unclear.textContent = '';
+    if (!file) { return; }
+    status.textContent = 'Reading the screenshot…';
+    _shrinkShot(file, function (b64, mime) {
+      fetch(`${ACAD_API}/admin/book-orders/from-chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Password': _convPw() },
+        body: JSON.stringify({ image_b64: b64, mime_type: mime })
+      }).then(r => r.json()).then(j => {
+        if (!j.ok) { throw new Error(j.error || 'Could not read that screenshot.'); }
+        var d = j.draft || {};
+        if (d.name) { document.getElementById('wi-name').value = d.name; }
+        if (d.phone) { document.getElementById('wi-phone').value = d.phone; }
+        // The PIN belongs in the address box: that is the one field the
+        // courier slip prints, and a PIN kept apart from it gets left off.
+        var addr = d.address || '';
+        if (d.pincode && addr.indexOf(d.pincode) === -1) { addr = (addr + '\n' + d.pincode).trim(); }
+        if (addr) { document.getElementById('wi-address').value = addr; }
+        if (d.copies) { document.getElementById('wi-ak').value = d.copies; }
+        updateWiPreview();
+        var bits = [];
+        if (d.payment_mentioned) { bits.push('the chat mentions a payment — verify it separately'); }
+        if (d.notes) { bits.push('note: ' + d.notes); }
+        status.textContent = 'Filled in. Check every field. '
+          + (bits.length ? '(' + bits.join('; ') + ')' : '');
+        // Name what it could not read, rather than leaving a blank that looks
+        // like the chat simply did not say.
+        if ((d.unclear || []).length) {
+          unclear.textContent = '⚠ Could not read reliably: ' + d.unclear.join(', ')
+            + '. Fill these in yourself.';
+        }
+      }).catch(err => {
+        status.textContent = '';
+        unclear.textContent = '⚠ ' + (err.message || 'Could not read that screenshot.')
+          + ' Enter the order by hand.';
+      });
+    }, function () {
+      status.textContent = '';
+      unclear.textContent = '⚠ Could not read that image file. Try another screenshot.';
+    });
+  });
+});
+
+// Python's round() breaks a .5 tie to the EVEN number; JavaScript's Math.round
+// breaks it upward. The server is authoritative, so the preview has to round
+// its way or the two disagree by a rupee on exact halves — 12 books at 5 kg
+// reaches one (550 * 0.95 = 522.5: Python charges 522, Math.round says 523).
+function _roundHalfEven(x) {
+  const f = Math.floor(x), diff = x - f;
+  if (diff > 0.5) { return f + 1; }
+  if (diff < 0.5) { return f; }
+  return (f % 2 === 0) ? f : f + 1;
+}
+
+// Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync
+// with backend constants, and pinned by tests/test_admin_courier_mirror.py,
+// which runs this very function against the Python for every cart.
 function _calcBookOrder(ml, hi, en, delivery, ak) {
   ak = Math.max(0, parseInt(ak) || 0);
   ml = Math.max(0, parseInt(ml) || 0);
@@ -6813,16 +6918,30 @@ function _calcBookOrder(ml, hi, en, delivery, ak) {
   en = Math.max(0, parseInt(en) || 0);
   const total = ak + ml + hi + en;
   if (!total) return null;
-  // Set pricing: all three books at same quantity
-  const booksTotal = ak * 250 + ((ml && hi && en && ml === hi && hi === en)
-    ? 549 * ml
-    : ml * 200 + hi * 150 + en * 200);
-  const weight = ak * 500 + ml * 500 + hi * 250 + en * 500;
+  // Set pricing mirrors book_catalog._complete_set_count: as many complete
+  // sets of the three older titles as the cart holds, then the remainder at
+  // individual prices. Requiring the three quantities to be EQUAL (what this
+  // used to do) priced {ml:1, hi:1, en:2} as three singles, which disagreed
+  // with the server. The set offer is withdrawn, but historical orders are
+  // still re-priced here.
+  // ...and only when the cart is exactly those three titles. _complete_set_count
+  // compares the cart's keys against SET_KEYS, so a cart that also holds
+  // Aksharathelicham is not a set at all.
+  const sets = (!ak && ml && hi && en) ? Math.min(ml, hi, en) : 0;
+  const booksTotal = ak * 250 + sets * 549
+    + (ml - sets) * 200 + (hi - sets) * 150 + (en - sets) * 200;
+  const weight = ak * 450 + ml * 500 + hi * 250 + en * 500;
   let courier = 0;
   if (delivery !== 'xtraa_office') {
-    const extraSlabs = Math.ceil(Math.max(0, weight - 1000) / 500);
-    courier = 75 + extraSlabs * 40;
-    if (total >= 5) courier = Math.round(courier * (1 - 0.07));
+    // 2027-01-01 rate: the courier bills by 1 kg bracket. A book that opens a
+    // new bracket costs a full 75; one riding along inside a bracket already
+    // paid for costs 25. Then the bulk discount, on the courier only.
+    const brackets = Math.max(1, Math.ceil(weight / 1000));
+    const riders = Math.max(0, total - brackets);
+    courier = brackets * 75 + riders * 25;
+    if (weight >= 10000) { courier = courier * (1 - 0.075); }
+    else if (weight >= 5000) { courier = courier * (1 - 0.05); }
+    courier = _roundHalfEven(courier);
   }
   return { booksTotal, courier, grandTotal: booksTotal + courier, weight };
 }

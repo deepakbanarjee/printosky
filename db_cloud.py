@@ -556,6 +556,64 @@ def _report_storage(check: str, ok: bool, detail: str) -> None:
 
 # ── conversation_log ──────────────────────────────────────────────────────────
 
+def last_inbound_at(phone: str):
+    """When `phone` last messaged us, as an aware UTC datetime, or None.
+
+    Used to work out how much of Meta's 24h customer-service window is left.
+    Returns None both when there is no such row and when the query fails: the
+    caller treats an unknown window as shut, which alerts, rather than as open,
+    which would hide a live outage.
+    """
+    from datetime import datetime, timezone
+    try:
+        res = (
+            _client()
+            .table("conversation_log")
+            .select("created_at")
+            .eq("phone", phone)
+            .eq("direction", "inbound")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return None
+        dt = datetime.fromisoformat(str(rows[0]["created_at"]).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception as exc:
+        logger.error("last_inbound_at(%s) failed: %s", phone, exc)
+        return None
+
+
+def outbound_contains_since(phone: str, since, marker: str) -> bool:
+    """True if we sent `phone` a message containing `marker` at or after `since`.
+
+    How a once-per-window reminder stays once-per-window without any stored
+    state: the reminder we already sent is itself in the log. On failure it
+    returns True \u2014 a missed reminder is a smaller harm than hammering Anu with
+    one every hour because the dedup query is down.
+    """
+    try:
+        ts = since.isoformat() if hasattr(since, "isoformat") else str(since)
+        res = (
+            _client()
+            .table("conversation_log")
+            .select("id")
+            .eq("phone", phone)
+            .eq("direction", "outbound")
+            .gte("created_at", ts)
+            .ilike("body", f"%{marker}%")
+            .limit(1)
+            .execute()
+        )
+        return bool(res.data)
+    except Exception as exc:
+        logger.error("outbound_contains_since(%s) failed: %s", phone, exc)
+        return True
+
+
+
 def log_message(phone: str, direction: str, body: str,
                 message_type: str = "text", filename: str | None = None,
                 job_id: str | None = None,

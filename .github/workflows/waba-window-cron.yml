@@ -1,0 +1,42 @@
+name: Printosky WABA window
+
+# Keep Anu's 24h WhatsApp window open.
+#
+# Meta delivers free-form WhatsApp messages only within 24 hours of the
+# recipient's last message to the business. Every payment screenshot and
+# Full / Part / Not-received prompt the bot sends Anu is free-form. When her
+# window shuts they stop reaching her — and nothing looks wrong from our side,
+# because the sends still return success. Orders just sit in payment_review.
+#
+# This calls /cron/waba-window, which nudges her through the approved ops
+# template (the one thing that still delivers outside the window) when under
+# WABA_REMIND_BEFORE_HOURS remain, once per window, and raises an ops alert if
+# the window has already shut.
+#
+# Hourly, all day: the window can lapse overnight, and the alert for an
+# already-shut window is worth raising whenever it happens. The nudge itself
+# deduplicates against conversation_log, so an hourly schedule sends one
+# message per window, not one per run.
+on:
+  schedule:
+    - cron: "17 * * * *"      # hourly, off the hour to miss the :00 crush
+  workflow_dispatch: {}         # allow manual run from the Actions tab
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: WABA window check
+        run: |
+          echo "Checking the verifier's WhatsApp window..."
+          code=$(curl -s -o /tmp/ww.json -w "%{http_code}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://printosky.vercel.app/cron/waba-window")
+          echo "HTTP $code"; cat /tmp/ww.json || true
+          echo ""
+          if [ "$code" != "200" ]; then
+            echo "::error::WABA window check failed with HTTP $code"
+            exit 1
+          fi
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}

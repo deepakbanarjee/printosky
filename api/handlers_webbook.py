@@ -149,7 +149,10 @@ def _alert_staff(code: str, order: dict, booking: int, ref: str) -> None:
             BOOK_ALERT_PHONE,
             f"New pre-booking {code}: {order.get('name')}, {order.get('copies')} copy, "
             f"by {str(order.get('ship_by') or '').replace('_', ' ')}, Rs {booking}, "
-            f"UPI ref {ref}. Check the payment in admin.",
+            # A screenshot has no reference to quote, so say what arrived
+            # instead of printing "UPI ref screenshot".
+            + (f"payment screenshot attached. Check it in admin."
+               if ref == "screenshot" else f"UPI ref {ref}. Check the payment in admin."),
             datetime.now(_IST).strftime("%d %b, %I:%M %p IST"))
         if not sent:
             report("webbook.staff_alert", False,
@@ -176,6 +179,112 @@ def _body(h, body: bytes):
         _json_response(h, 400, {"error": "Invalid request."})
         return None
     return data
+
+
+# Screenshots are downscaled in the browser before upload, so anything
+# arriving near this ceiling is a client that did not run that code. Vercel
+# caps a function request body around 4.5 MB; staying well under it means a
+# customer sees a clear refusal instead of a platform-level failure.
+_MAX_PROOF_BYTES = 3 * 1024 * 1024
+_PROOF_MIME = {"image/jpeg": "image/jpeg", "image/jpg": "image/jpeg",
+               "image/png": "image/png", "image/webp": "image/webp"}
+
+
+def _pay_block(code: str, amount: float) -> dict:
+    """The UPI intent and QR for one order, or {} if they cannot be built.
+
+    Returns {} rather than raising: the order is already saved by the time this
+    is called, and losing the order over a QR would be a far worse trade than
+    falling back to the printed QR on the page. It alerts either way, because
+    a customer on that fallback types the amount themselves and pays against a
+    code that carries no order reference — which is what this replaced.
+    """
+    try:
+        import upi_intent
+        links = upi_intent.payment_links(code, amount)
+        report("webbook.upi", True, "per-order payment intents are being built")
+        return {"pay_link": links["intent"], "pay_qr": links["qr_data_uri"],
+                "pay_vpa": links["vpa"]}
+    except Exception as exc:
+        report("webbook.upi", False,
+               f"could not build the payment intent for {code} (\u20b9{amount:.0f}): "
+               f"{exc}. The website is falling back to the static QR, so this "
+               f"customer types the amount themselves and the payment arrives "
+               f"with no order reference on it.")
+        return {}
+
+
+def _handle_web_book_proof(h, body: bytes) -> None:
+    """A payment screenshot for an order that already exists.
+
+    The alternative to typing a UPI reference. Plenty of customers cannot find
+    the reference in their payment app but can screenshot the confirmation, and
+    before this they simply abandoned the page with the money already sent.
+    """
+    import base64
+    from api.index import _json_response
+    data = _body(h, body)
+    if data is None:
+        return
+    ip = (h.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if _rate_limited(ip):
+        _refuse(h, 429, "Too many attempts from here. Please try again later.", "rate_limit")
+        return
+    code = str(data.get("order_code") or "").strip().upper()
+    if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
+        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        return
+    mime = _PROOF_MIME.get(str(data.get("mime_type") or "").strip().lower())
+    if not mime:
+        _refuse(h, 400, "Please send the screenshot as a JPG or PNG image.",
+                "proof_type", code)
+        return
+    raw = str(data.get("image_b64") or "")
+    # Strip a data: prefix if the browser sent the whole URI.
+    if "," in raw[:64] and raw.lstrip().startswith("data:"):
+        raw = raw.split(",", 1)[1]
+    try:
+        content = base64.b64decode(raw, validate=True)
+    except Exception:
+        _refuse(h, 400, "We could not read that image. Please try again.", "proof", code)
+        return
+    if not content:
+        _refuse(h, 400, "Please choose a screenshot to send.", "proof", code)
+        return
+    if len(content) > _MAX_PROOF_BYTES:
+        _refuse(h, 413, "That image is too large. Please send a smaller screenshot.",
+                "proof_size", code)
+        return
+
+    order = db_cloud.get_book_order(code) or {}
+    if not order or order.get("source") != "website":
+        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+                "order_code", code)
+        return
+
+    url = db_cloud.upload_book_payment_proof(code, content, mime)
+    if not url:
+        # The money may well be sent. Losing the screenshot silently would
+        # leave the customer waiting on a confirmation nobody can make.
+        report("webbook.proof", False,
+               f"the payment screenshot for {code} could not be stored. The "
+               f"customer believes we have it. Ask them to send it on WhatsApp.")
+        _refuse(h, 500, "We could not save your screenshot. Please send it on "
+                        "WhatsApp to 94469 03907.", "proof_save", code)
+        return
+    report("webbook.proof", True, "payment screenshots are being stored")
+    # One ledger row per screenshot, so an earlier proof is never overwritten.
+    db_cloud.add_book_payment(code, url)
+    db_cloud.update_book_order(code, status="payment_review",
+                               payment_collected_by="pending",
+                               payment_proof_url=url)
+    note_outcome("ok")
+    copies = int((order.get("items") or {}).get(ITEM) or 0)
+    _alert_staff(code, {"name": order.get("name"), "copies": copies,
+                        "ship_by": "india post"
+                        if (order.get("items") or {}).get(bc.INDIA_POST_KEY) else "courier"},
+                 bc.PREBOOK_AMOUNT * copies, "screenshot")
+    _json_response(h, 200, {"ok": True, "order_code": code})
 
 
 def _handle_web_book_order(h, body: bytes) -> None:
@@ -214,8 +323,9 @@ def _handle_web_book_order(h, body: bytes) -> None:
     note_outcome("ok")
     logger.info("web book order %s opened for %s copies, awaiting payment",
                 code, order["copies"])
-    _json_response(h, 200, {"ok": True, "order_code": code,
-                            "booking": bc.PREBOOK_AMOUNT * order["copies"]})
+    booking = bc.PREBOOK_AMOUNT * order["copies"]
+    _json_response(h, 200, {"ok": True, "order_code": code, "booking": booking,
+                            **_pay_block(code, booking)})
 
 
 def _handle_web_book_payment(h, body: bytes) -> None:

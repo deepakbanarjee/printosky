@@ -3679,6 +3679,28 @@ def _handle_cron_payment_review_reminders(h) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+def _handle_cron_waba_window(h) -> None:
+    """GET /cron/waba-window — keep Anu's 24h WhatsApp window from shutting.
+
+    Meta only delivers free-form messages within 24h of the recipient's last
+    message. Every payment screenshot and Full/Part prompt the bot sends Anu is
+    free-form, so when that window shuts they stop arriving — while the sends
+    still report success. This nudges her before it closes, through the
+    approved template, which still gets through after it has.
+    Auth: optional `Authorization: Bearer ${CRON_SECRET}` when CRON_SECRET is set.
+    """
+    expected = os.environ.get("CRON_SECRET", "")
+    if expected and h.headers.get("Authorization", "") != f"Bearer {expected}":
+        _json_response(h, 401, {"error": "Unauthorized"})
+        return
+    try:
+        import waba_window
+        _json_response(h, 200, waba_window.check_and_remind())
+    except Exception as exc:
+        logger.error("waba-window cron error: %s", exc)
+        _json_response(h, 500, {"error": str(exc)})
+
+
 def _handle_admin_courier_slips(h) -> None:
     """GET /admin/book-orders/courier-slips — branded A4-landscape courier slips
     + Thank-You insert for confirmed, undispatched orders (one per page, ready to
@@ -4010,6 +4032,9 @@ class handler(BaseHTTPRequestHandler):
             return
 
         # ── Payment-review reminders to Anu (GitHub Actions cron) ─────────────
+        if self.path == "/cron/waba-window" or self.path.startswith("/cron/waba-window?"):
+            _handle_cron_waba_window(self)
+            return
         if self.path == "/cron/payment-review-reminders" or self.path.startswith("/cron/payment-review-reminders?"):
             _handle_cron_payment_review_reminders(self)
             return
@@ -4249,6 +4274,10 @@ class handler(BaseHTTPRequestHandler):
             return
 
         # ── book order: owner confirms payment ─────────────────────────
+        if self.path == "/admin/book-orders/from-chat":
+            from api.handlers_admin import _handle_admin_book_order_from_chat
+            _handle_admin_book_order_from_chat(self, body)
+            return
         if self.path == "/admin/book-orders/create":
             _handle_admin_book_order_create(self, body)
             return
@@ -4435,6 +4464,10 @@ class handler(BaseHTTPRequestHandler):
         if self.path == "/order/book/payment":
             from api.handlers_webbook import _handle_web_book_payment
             _handle_web_book_payment(self, body)
+            return
+        if self.path == "/order/book/proof":
+            from api.handlers_webbook import _handle_web_book_proof
+            _handle_web_book_proof(self, body)
             return
         if self.path == "/order/book-service":
             _handle_order_book_service(self, body)
