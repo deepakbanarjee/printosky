@@ -1824,6 +1824,7 @@
           <option value="xtraa_office">Office pickup (no courier)</option>
         </select>
         <label style="display:flex;gap:8px;align-items:center"><input id="wi-handed" type="checkbox" onchange="onWiHanded()"> Handed over now (in-store — no courier)</label>
+        <label style="display:flex;gap:8px;align-items:center" title="Phone enquiry for the new edition: books the copy at the pre-publication amount, balance due on purchase"><input id="wi-prebook" type="checkbox" onchange="onWiPrebook()"> Pre-booking — ₹100 per copy now, balance on purchase (Aksharathelicham only)</label>
       </div>
       <div id="wi-preview" style="display:none;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px 12px;font-size:.85rem;margin-top:4px"></div>
       <div id="wi-error" style="color:#dc2626;font-size:.8rem;margin-top:8px"></div>
@@ -6786,6 +6787,22 @@ function onWiHanded() {
   updateWiPreview();
 }
 
+function onWiPrebook() {
+  // A pre-booking is money NOT yet received: it cannot be handed over, and it
+  // cannot be "collected by" anyone, so those controls are forced and greyed
+  // rather than left to say something the ledger would then believe.
+  var pre = document.getElementById('wi-prebook').checked;
+  var handed = document.getElementById('wi-handed');
+  var collected = document.getElementById('wi-collected');
+  var payment = document.getElementById('wi-payment');
+  if (pre) { handed.checked = false; collected.value = 'pending'; }
+  [handed, collected, payment].forEach(function (el) {
+    el.disabled = pre;
+    el.style.opacity = pre ? '0.5' : '1';
+  });
+  onWiHanded();
+}
+
 function closeWalkInForm() { document.getElementById('walkin-modal').style.display = 'none'; }
 
 // Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync with backend constants.
@@ -6859,8 +6876,10 @@ async function submitWalkIn() {
   if (!name) { err.textContent = 'Customer name is required.'; return; }
   if (phone.replace(/\D/g, '').length < 10) { err.textContent = 'A valid phone number (at least 10 digits) is required.'; return; }
   const handed = document.getElementById('wi-handed').checked;
+  const prebook = document.getElementById('wi-prebook').checked;
   const address = document.getElementById('wi-address').value.trim();
   if (!handed && !address) { err.textContent = 'A delivery address (with PIN) is required unless the books are handed over now.'; return; }
+  if (prebook && !items.aksharathelicham) { err.textContent = 'Pre-booking applies to Aksharathelicham only — set its quantity.'; return; }
   err.textContent = 'Creating…';
   try {
     const r = await fetch(`${ACAD_API}/admin/book-orders/create`, {
@@ -6872,15 +6891,18 @@ async function submitWalkIn() {
         phone,
         address,
         payment_mode: document.getElementById('wi-payment').value,
-        payment_collected_by: document.getElementById('wi-collected').value,
+        payment_collected_by: prebook ? 'pending' : document.getElementById('wi-collected').value,
         delivery_method: document.getElementById('wi-delivery').value,
         handed_over: handed,
+        prebook,
       })
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.ok) { err.textContent = `Failed: ${data.error || ('HTTP ' + r.status)}`; return; }
     closeWalkInForm();
-    alert(`Order ${data.order_code} created — ₹${data.grand_total}.`);
+    alert(data.booking
+      ? `Pre-booking ${data.order_code} created — ₹${data.booking} due now, ₹${data.grand_total} total. Payment QR sent to the customer.`
+      : `Order ${data.order_code} created — ₹${data.grand_total}.`);
     loadBookOrders();
   } catch (e) { err.textContent = `Network error: ${e.message}`; }
 }

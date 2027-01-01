@@ -381,7 +381,27 @@ def _payment_caption(order: dict) -> str:
     )
 
 
-def _send_qr(phone: str, order: dict) -> bool:
+def _prebook_caption(order: dict, booking: float) -> str:
+    """Caption for a pre-publication booking: ask for the booking amount only.
+
+    _payment_caption quotes grand_total, which for a pre-booking is the full
+    price and would over-ask by a few hundred rupees. The balance is collected
+    at purchase, so only the booking is due now.
+    """
+    return (
+        f"💳 *₹{booking:.0f} അടയ്ക്കൂ* — ഈ UPI QR സ്കാൻ ചെയ്യൂ.\n"
+        f"Pay *₹{booking:.0f}* by scanning this UPI QR to book your copy.\n\n"
+        f"ഓർഡർ / Order: {order.get('order_code')}\n"
+        "ബാക്കി തുക പുസ്തകം വാങ്ങുമ്പോൾ അടച്ചാൽ മതി.\n"
+        "The balance, with delivery, is paid when you buy.\n\n"
+        "പണമടച്ച ശേഷം പേയ്മെന്റ് സ്ക്രീൻഷോട്ട് ഇവിടെ അയക്കൂ. 🙏\n"
+        "After paying, send a screenshot of the confirmation here.\n\n"
+        "💳 QR സ്കാൻ ചെയ്യാൻ പറ്റുന്നില്ലേ? *9072034907* എന്ന നമ്പറിലേക്ക് UPI അയക്കൂ.\n"
+        "Can't scan? Pay by UPI to *9072034907* (GPay / PhonePe)."
+    )
+
+
+def _send_qr(phone: str, order: dict, caption: str | None = None) -> bool:
     try:
         with open(_QR_PATH, "rb") as f:
             data = f.read()
@@ -391,7 +411,7 @@ def _send_qr(phone: str, order: dict) -> bool:
     try:
         from whatsapp_notify import send_file
         ok = send_file(phone, data, "image/png", "printosky-payment-qr-v2.png",
-                       caption=_payment_caption(order))
+                       caption=caption or _payment_caption(order))
         if ok:
             try:
                 _dbc.log_message(phone, "outbound", "[UPI QR sent]", message_type="image")
