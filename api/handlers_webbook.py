@@ -1,8 +1,18 @@
-"""POST /order/book — the public web form for Aksharathelicham.
+"""The public web order flow for Aksharathelicham. No staff auth: anyone can submit.
 
-No staff auth: anyone can submit. Nothing here marks money as received; the order
-lands in 'payment_review' with the customer's UPI reference for staff to check.
-Prices are computed here, never taken from the request.
+Two steps, on purpose:
+
+  1. POST /order/book          — details only. Saves the order as 'awaiting_payment'
+                                 and hands back the code. The customer is a real,
+                                 active order BEFORE any money is asked for, so a
+                                 payer who stumbles later is never invisible.
+  2. POST /order/book/payment  — the UPI reference for that code. Moves it to
+                                 'payment_review' and alerts staff to check it.
+
+Nothing here marks money as received. Prices are computed here, never taken from
+the request. Every refusal is logged with the field that caused it, and a run of
+refusals raises an ops alert — a customer bouncing off the form is a failure, and
+this project does not do silent ones.
 """
 from __future__ import annotations
 
@@ -15,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 import book_catalog as bc
 import db_cloud
+from ops_watchdog import report
 
 logger = logging.getLogger("printosky.webbook")
 
@@ -24,6 +35,12 @@ _WINDOW_SEC, _MAX_PER_WINDOW = 900, 5
 _hits: dict[str, list[float]] = {}
 _IST = timezone(timedelta(hours=5, minutes=30))
 
+# A refusal means someone who wanted to order did not get one. Watch the recent
+# mix: if they outnumber the orders that got through, staff are told.
+_REJECT_WINDOW_SEC = 1800
+_REJECT_MIN_RUN = 3
+_recent: list[tuple[float, str]] = []   # (when, "ok" | field that was refused)
+
 
 def _rate_limited(ip: str) -> bool:
     now = time.time()
@@ -32,98 +49,222 @@ def _rate_limited(ip: str) -> bool:
     return len(recent) >= _MAX_PER_WINDOW
 
 
-def validate(data: dict) -> tuple[dict, str]:
-    """Return (clean fields, "") or ({}, message for the customer)."""
+def _trim(now: float) -> None:
+    _recent[:] = [e for e in _recent if now - e[0] < _REJECT_WINDOW_SEC]
+
+
+def note_outcome(field: str) -> None:
+    """Record a form outcome ("ok" or the field refused) and alert on a bad run.
+
+    The check is healthy whenever the last half hour holds more orders than
+    refusals; it fails when refusals take over, which is what it looks like from
+    here when a real customer cannot get through the form.
+    """
+    now = time.time()
+    _recent.append((now, field))
+    _trim(now)
+    bad = [e for e in _recent if e[1] != "ok"]
+    good = len(_recent) - len(bad)
+    if len(bad) < _REJECT_MIN_RUN or len(bad) <= good:
+        report("webbook.form", True, "the book form is taking orders")
+        return
+    fields = ", ".join(sorted({e[1] for e in bad}))
+    report("webbook.form", False,
+           f"{len(bad)} of {len(_recent)} book-form submissions refused in the last "
+           f"{_REJECT_WINDOW_SEC // 60} min (on: {fields}) — customers may be stuck. "
+           f"Try the form at printosky.com/books.")
+
+
+def _refuse(h, status: int, message: str, field: str, code: str = "") -> None:
+    """One exit for every refusal, so none of them can leave without a trace."""
+    from api.index import _json_response
+    logger.warning("web book order refused on %s: %s%s", field, message,
+                   f" (order {code})" if code else "")
+    note_outcome(field)
+    _json_response(h, status, {"error": message})
+
+
+def clean_payment_ref(raw: str) -> str:
+    """Canonical form of whatever the customer pasted, or "" if it can't be one.
+
+    UPI apps hand out references in every shape people then copy by hand: a bare
+    12-digit UTR, hyphen- or space-grouped digits, a mixed-case alphanumeric like
+    T2401151230456789012, or the whole label ("UPI Ref No. 412345678901").
+    One token is the reference; several means grouping or a label, so the digits
+    are rejoined and any words dropped. Rejecting a real payer costs far more
+    than accepting a reference staff then verify by eye.
+    """
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", str(raw or "")) if t]
+    if not tokens:
+        return ""
+    if len(tokens) == 1:
+        ref = tokens[0]
+    else:
+        digits = "".join(t for t in tokens if t.isdigit())
+        ref = digits if 9 <= len(digits) <= 40 else max(tokens, key=len)
+    return ref.upper() if 6 <= len(ref) <= 40 else ""
+
+
+def validate(data: dict) -> tuple[dict, str, str]:
+    """Return (clean fields, "", "") or ({}, message for the customer, field)."""
     name = str(data.get("name") or "").strip()[:80]
     phone = re.sub(r"\D", "", str(data.get("phone") or ""))
     if len(phone) == 12 and phone.startswith("91"):
         phone = phone[2:]
     address = str(data.get("address") or "").strip()[:400]
     pincode = str(data.get("pincode") or "").strip()
-    ref = re.sub(r"\s", "", str(data.get("payment_ref") or ""))
     ship_by = data.get("ship_by")
     try:
         copies = int(data.get("copies"))
     except (TypeError, ValueError):
         copies = 0
     if len(name) < 2:
-        return {}, "Please enter your name."
+        return {}, "Please enter your name.", "name"
     if len(phone) != 10:
-        return {}, "Please enter a 10-digit phone number."
+        return {}, "Please enter a 10-digit phone number.", "phone"
     if len(address) < 10:
-        return {}, "Please enter your full delivery address."
+        return {}, "Please enter your full delivery address.", "address"
     if not re.fullmatch(r"[1-9]\d{5}", pincode):
-        return {}, "Please enter a 6-digit PIN code."
+        return {}, "Please enter a 6-digit PIN code.", "pincode"
     if not 1 <= copies <= MAX_COPIES:
-        return {}, f"Copies must be between 1 and {MAX_COPIES}."
-    if not re.fullmatch(r"[A-Za-z0-9]{8,35}", ref):
-        return {}, "Please enter the UPI transaction ID from your payment."
+        return {}, f"Copies must be between 1 and {MAX_COPIES}.", "copies"
     if ship_by not in ("courier", "india_post"):
-        return {}, "Please choose India Post or courier."
-    return {"ship_by": ship_by, "name": name, "phone": phone, "address": f"{address}, PIN {pincode}",
-            "copies": copies, "payment_ref": ref.upper()}, ""
+        return {}, "Please choose India Post or courier.", "ship_by"
+    return {"ship_by": ship_by, "name": name, "phone": phone,
+            "address": f"{address}, PIN {pincode}", "copies": copies}, "", ""
 
 
-def _alert_staff(code: str, order: dict, booking: int) -> None:
+def _alert_staff(code: str, order: dict, booking: int, ref: str) -> None:
     try:
         from book_bot import VERIFIER_PHONE
         from whatsapp_notify import send_ops_alert
         sent = send_ops_alert(
             VERIFIER_PHONE,
-            f"New pre-booking {code}: {order['name']}, {order['copies']} copy, "
-            f"by {order['ship_by'].replace('_', ' ')}, Rs {booking}, UPI ref {order['payment_ref']}. Check the payment in admin.",
+            f"New pre-booking {code}: {order.get('name')}, {order.get('copies')} copy, "
+            f"by {str(order.get('ship_by') or '').replace('_', ' ')}, Rs {booking}, "
+            f"UPI ref {ref}. Check the payment in admin.",
             datetime.now(_IST).strftime("%d %b, %I:%M %p IST"))
         if not sent:
-            logger.error("web book order %s: staff alert not sent", code)
+            report("webbook.staff_alert", False,
+                   f"could not tell staff about book payment {code} (ref {ref}) — "
+                   f"check it in admin by hand")
+            return
+        report("webbook.staff_alert", True, "staff alerts are going out")
     except Exception as exc:
-        logger.error("web book order %s: staff alert failed: %s", code, exc)
+        report("webbook.staff_alert", False,
+               f"book payment alert for {code} failed: {type(exc).__name__}: {exc}")
 
 
-def _handle_web_book_order(h, body: bytes) -> None:
+def _body(h, body: bytes):
+    """Parsed JSON object, or None once the refusal has been sent."""
     from api.index import _json_response
     try:
         data = json.loads(body or b"{}")
         assert isinstance(data, dict)
     except (ValueError, AssertionError):
         _json_response(h, 400, {"error": "Invalid request."})
-        return
+        return None
     if data.get("website"):  # honeypot field, hidden from people
+        logger.info("web book order: honeypot hit, dropped")
         _json_response(h, 400, {"error": "Invalid request."})
+        return None
+    return data
+
+
+def _handle_web_book_order(h, body: bytes) -> None:
+    """Step 1 — the customer's details. No money asked for yet."""
+    from api.index import _json_response
+    data = _body(h, body)
+    if data is None:
         return
-    order, problem = validate(data)
+    order, problem, field = validate(data)
     if problem:
-        _json_response(h, 400, {"error": problem})
+        _refuse(h, 400, problem, field)
         return
     ip = (h.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
     if _rate_limited(ip):
-        _json_response(h, 429, {"error": "Too many orders from here. Please try again later."})
+        _refuse(h, 429, "Too many orders from here. Please try again later.", "rate_limit")
         return
 
-    failed = {"error": "We could not save your order. Please call 94469 03907 with your UPI transaction ID."}
-    existing = db_cloud.find_book_order_by_payment_ref(order["payment_ref"])
-    if existing:
-        _json_response(h, 409, {"error": f"This payment is already on order {existing}."})
-        return
     items = {ITEM: order["copies"]}
     if order["ship_by"] == "india_post":
         items[bc.INDIA_POST_KEY] = 1
-    booking = bc.PREBOOK_AMOUNT * order["copies"]
     terms = bc.divya_order_terms(order["phone"], items)
     code = f"XTR-{datetime.now(_IST):%Y%m%d}-{os.urandom(4).hex().upper()}"
-    wa_phone = "91" + order["phone"]
-    saved = bool(db_cloud.create_book_order(code, wa_phone, order["name"], source="website"))
+    saved = bool(db_cloud.create_book_order(code, "91" + order["phone"], order["name"],
+                                            source="website"))
     saved = saved and db_cloud.update_book_order(
         code, items=items, address=order["address"], contact_phone=order["phone"],
-        status="payment_review", payment_mode="upi", payment_ref=order["payment_ref"],
-        payment_collected_by="pending", delivery_method="courier", **terms)
+        status="awaiting_payment", payment_collected_by="pending",
+        delivery_method="courier", **terms)
     if not saved:
-        logger.error("web book order %s not saved (ref %s)", code, order["payment_ref"])
-        _json_response(h, 500, failed)
+        report("webbook.save", False,
+               f"a book order from {order['name']} ({order['phone']}) could not be "
+               f"saved — they are on the website with no order. Call them.")
+        _refuse(h, 500, "We could not save your order. Please call 94469 03907.", "save", code)
+        return
+    report("webbook.save", True, "book orders are saving")
+    note_outcome("ok")
+    logger.info("web book order %s opened for %s copies, awaiting payment",
+                code, order["copies"])
+    _json_response(h, 200, {"ok": True, "order_code": code,
+                            "booking": bc.PREBOOK_AMOUNT * order["copies"]})
+
+
+def _handle_web_book_payment(h, body: bytes) -> None:
+    """Step 2 — the UPI reference for an order that already exists."""
+    from api.index import _json_response
+    data = _body(h, body)
+    if data is None:
+        return
+    ip = (h.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if _rate_limited(ip):
+        _refuse(h, 429, "Too many attempts from here. Please try again later.", "rate_limit")
+        return
+    code = str(data.get("order_code") or "").strip().upper()
+    ref = clean_payment_ref(data.get("payment_ref"))
+    if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
+        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        return
+    if not ref:
+        _refuse(h, 400, "Please enter the UPI transaction ID from your payment.",
+                "payment_ref", code)
+        return
+
+    order = db_cloud.get_book_order(code) or {}
+    if not order or order.get("source") != "website":
+        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+                "order_code", code)
+        return
+    if order.get("payment_ref"):
+        _json_response(h, 200, {"ok": True, "order_code": code, "already": True})
+        return
+    existing = db_cloud.find_book_order_by_payment_ref(ref)
+    if existing and existing != code:
+        _refuse(h, 409, f"This payment is already on order {existing}.", "payment_ref", code)
+        return
+
+    copies = int((order.get("items") or {}).get(ITEM) or 0)
+    booking = bc.PREBOOK_AMOUNT * copies
+    if not db_cloud.update_book_order(code, status="payment_review", payment_mode="upi",
+                                      payment_ref=ref, payment_collected_by="pending"):
+        report("webbook.save", False,
+               f"payment ref {ref} for {code} could not be saved — the customer has "
+               f"paid and we have not recorded it. Fix it in admin.")
+        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+                "save", code)
         return
     # The pending ledger row puts it under "Payments to verify" in admin.
     if not db_cloud.add_book_payment(code, None):
-        logger.error("web book order %s: no payment row (ref %s)", code, order["payment_ref"])
-        _json_response(h, 500, failed)
+        report("webbook.save", False,
+               f"{code} has payment ref {ref} but no ledger row — it will not show "
+               f"under Payments to verify. Check it in admin.")
+        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+                "save", code)
         return
-    _alert_staff(code, order, booking)
+    report("webbook.save", True, "book orders are saving")
+    note_outcome("ok")
+    _alert_staff(code, {"name": order.get("name"), "copies": copies,
+                        "ship_by": "india post" if (order.get("items") or {}).get(bc.INDIA_POST_KEY)
+                        else "courier"}, booking, ref)
     _json_response(h, 200, {"ok": True, "order_code": code, "booking": booking})
