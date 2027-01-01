@@ -22,6 +22,7 @@ Nothing is in flight. Two PRs went in today; both are closed.
 
 ### PR #150 → `08767aa` — payment capture
 
+- **Payee:** `msqr.printosky@sib` (Printosky). Never `bhqr.2323001A@sib`, which is Oxygen.
 - **`upi_intent.py`** — per-order `upi://pay?…&am=…&tr=<order code>`. Amount
   locked, order code carried. Live on web and WhatsApp.
 - **Website** — tappable *Pay ₹X now* button above a generated QR; payment

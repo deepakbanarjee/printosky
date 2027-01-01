@@ -32,13 +32,14 @@ import os
 import re
 from urllib.parse import quote
 
-# The single payee for book money. Both channels used to collect to different
-# places — the website to this SIB merchant handle, WhatsApp to a personal
-# PhonePe VPA — so which account a payment landed in depended on how the
-# customer happened to order. PhonePe was pointed at Printosky on 2027-01-01,
-# and everything built since collects here.
-PAYEE_VPA  = os.environ.get("UPI_PAYEE_VPA", "bhqr.2323001A@sib")
-PAYEE_NAME = os.environ.get("UPI_PAYEE_NAME", "Printosky")
+# The single payee for book money: Printosky's own SIB merchant account, read off
+# the QR stand the owner photographed on 2027-01-02. It is NOT
+# bhqr.2323001A@sib, which is Oxygen Students Paradise's account and was used
+# here by mistake until that day.
+PAYEE_VPA  = os.environ.get("UPI_PAYEE_VPA", "msqr.printosky@sib")
+PAYEE_NAME = os.environ.get("UPI_PAYEE_NAME", "PRINTOSKY")
+# Merchant category the bank registered for that account. Sent only with it.
+PAYEE_MCC  = {"msqr.printosky@sib": "2741"}
 
 # UPI caps the reference; the spec allows 35 characters. An order code is 19
 # once its hyphens are gone, so this is headroom, not a constraint we meet.
@@ -97,6 +98,8 @@ def build_intent(order_code: str, amount: float, *,
         ("tn", (note or f"Printosky {order_code}").strip()),
         ("tr", ref),
     ]
+    if target_vpa in PAYEE_MCC:
+        params.append(("mc", PAYEE_MCC[target_vpa]))
     # safe="" so that @ in the VPA and any space in the payee name or note are
     # percent-encoded. An unencoded space silently truncates the intent in some
     # apps, dropping everything after it — including the amount.

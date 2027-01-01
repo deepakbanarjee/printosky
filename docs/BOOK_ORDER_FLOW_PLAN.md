@@ -155,6 +155,10 @@ whether AJAYAN E's ₹100 arrived.
 | WhatsApp QR (`printosky-payment-qr-v2.png`) | `9072034907-3@ibl` — Anu's PhonePe | `brand-kit/build_qr_posters.py:12` |
 | Website QR (`pay-sib-qr.png`) | `bhqr.2323001A@sib` — SIB merchant | `website/books.html` |
 
+> **Corrected 2027-01-02.** `bhqr.2323001A@sib` is **Oxygen's** account, not
+> Printosky's. Every channel now pays Printosky's own SIB merchant account,
+> `msqr.printosky@sib`, and the static fallbacks carry the same QR as its stand.
+
 So money lands in **two separate accounts** depending on how the customer
 ordered, and neither is reconciled against `book_orders` by anything.
 

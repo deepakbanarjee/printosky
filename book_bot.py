@@ -70,7 +70,7 @@ _AFFIRM = {
 _NEGATE = {"no", "cancel", "wrong", "restart", "redo", "start over"}
 
 _QR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "brand-kit", "printosky-payment-qr-v2.png")
+                        "brand-kit", "printosky-payment-qr-v3.png")
 
 # Staff member who verifies UPI payments. Payment screenshots are forwarded here;
 # she taps Confirm/Reject. International format, no '+'.
@@ -403,7 +403,7 @@ def _order_qr(order: dict, amount: float) -> tuple[bytes, str]:
                "Falling back to the static shop QR, which names no amount and no "
                "order — payments sent against it cannot be matched automatically.")
         with open(_QR_PATH, "rb") as f:
-            return f.read(), "printosky-payment-qr-v2.png"
+            return f.read(), "printosky-payment-qr-v3.png"
 
 
 def _send_qr(phone: str, order: dict, caption: str | None = None,

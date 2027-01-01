@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Shareable Printosky payment QR card (1080x1080) for WhatsApp.
-Printosky logo (top) -> QR (center) -> Oxygen Students Paradise (subtle, bottom),
-evenly spaced, with editorial design accents. Embeds assets/payment-qr.jpg base64."""
+Printosky logo (top) -> QR (center) -> UPI ID (subtle, bottom),
+evenly spaced, with editorial design accents. Embeds assets/printosky-sib-qr.png base64."""
 import base64, io, os
 from PIL import Image
 
@@ -15,7 +15,7 @@ def data_uri_png(path, max_w):
     buf = io.BytesIO(); im.save(buf, "PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
-QR = data_uri_png(os.path.join(A, "sib-qr.png"), 700)   # v2: South Indian Bank UPI bhqr.2323001A@sib
+QR = data_uri_png(os.path.join(A, "printosky-sib-qr.png"), 700)   # v3: Printosky's SIB merchant QR, msqr.printosky@sib
 
 HTML = u"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Printosky — Payment QR</title>
@@ -93,7 +93,7 @@ HTML = u"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 
   <div class="foot">
     <div class="sep"><span class="ln"></span><span class="dt"></span><span class="ln"></span></div>
-    <div class="osp" contenteditable spellcheck="false">Oxygen Students Paradise · Thrissur</div>
+    <div class="osp" contenteditable spellcheck="false">UPI ID: msqr.printosky@sib</div>
   </div>
 </div></div></div>
 <script>
@@ -106,14 +106,14 @@ HTML = u"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
     const cv=await html2canvas(c,{scale:scale,backgroundColor:'#F5F1EB',useCORS:true,logging:false,width:1080,height:1080});
     c.remove(); return cv;
   }
-  async function dl(){const cv=await renderCard(2);const a=document.createElement('a');a.download='printosky-payment-qr-v2.png';a.href=cv.toDataURL('image/png');a.click();}
+  async function dl(){const cv=await renderCard(2);const a=document.createElement('a');a.download='printosky-payment-qr-v3.png';a.href=cv.toDataURL('image/png');a.click();}
 </script></body></html>"""
 
 final = HTML.replace("__QR__", QR)
 # working copy in brand-kit + reusable copy in the project marketing folder
 targets = [
-    os.path.join(HERE, "payment-qr-card-v2.html"),
-    os.path.join(HERE, "..", "marketing", "printosky-payment-qr", "printosky-payment-qr-v2.html"),
+    os.path.join(HERE, "payment-qr-card-v3.html"),
+    os.path.join(HERE, "..", "marketing", "printosky-payment-qr", "printosky-payment-qr-v3.html"),
 ]
 for out in targets:
     os.makedirs(os.path.dirname(out), exist_ok=True)
