@@ -42,8 +42,9 @@ _TRIGGER_WORDS = {
     # Campaign / brand names + book titles (specific enough to stand alone)
     "xtraa", "xtra", "adithara", "balappeduthu",
     "foundation", "aksharamrutham", "vidyamrut", "vidyamrutham",
+    "aksharathelicham", "aksharatheliccham", "thelicham",
     # Malayalam script (brand / book titles)
-    "അടിത്തറ", "അക്ഷരാമൃതം", "വിദ്യാമൃത്",
+    "അടിത്തറ", "അക്ഷരാമൃതം", "വിദ്യാമൃത്", "അക്ഷരത്തെളിച്ചം",
 }
 # NOTE: bare language/easy words ("hi", "en", "ml", "english", "malayalam",
 # "hindi", "easy") are deliberately NOT standalone triggers — they collide with
@@ -82,9 +83,7 @@ ANU_TEMPLATE = (
     "Name: <customer name>\n"
     "Phone: <10-digit number>\n"
     "Address: <full address + PIN>\n"
-    "Aksharamrutham: <qty>\n"
-    "Vidyamrut: <qty>\n"
-    "Easy English: <qty>\n"
+    "Aksharathelicham: <qty>\n"
     "Payment: pending / divya\n"
     "Delivery: courier / office"
 )
@@ -716,7 +715,7 @@ def _llm_parse_books(text: str) -> dict | None:
         for b in parsed.get("books") or []:
             k = b.get("title")
             q = int(b.get("qty") or 1)
-            if k in bc.BOOKS and q > 0:
+            if k in bc.BOOK_KEYS and q > 0:      # never stage a withdrawn title
                 items[k] = items.get(k, 0) + q
         return items or None
     except Exception as exc:
@@ -730,15 +729,26 @@ def _maybe_book_enquiry(phone: str, text: str, name: str | None) -> list[str] | 
       2. a price/delivery question -> FAQ + open catalog
       3. otherwise                 -> None (caller falls through)
     """
-    items = bc.parse_customer_order(text)
-    if not items and is_book_trigger(text):
+    items, withdrawn = bc.split_on_sale(bc.parse_customer_order(text))
+    if not items and not withdrawn and is_book_trigger(text):
         items = _llm_parse_books(text)
 
-    if items:
+    if items or withdrawn:
         active = _dbc.get_active_book_order(phone)
         # Don't hijack a customer who already owes payment — let _start remind them.
         if active and active.get("status") in ("awaiting_payment", "payment_review", "partially_paid"):
             return None
+    if withdrawn and not items:
+        # Bare "english" or "hindi" is as likely to be about a print job on this
+        # shared line; only a message that is about books gets the book answer.
+        if not is_book_trigger(text):
+            return None
+        _send_text(phone, WITHDRAWN_TITLE_REPLY)
+        return _start(phone, name)
+
+    if items:
+        if withdrawn:
+            _send_text(phone, WITHDRAWN_TITLE_REPLY)
         code = active["order_code"] if active else _new_order_code()
         if not active:
             _dbc.create_book_order(code, phone, name)
@@ -845,7 +855,9 @@ def _handle_parsed_confirm(phone: str, text: str, order: dict) -> list[str]:
         return []
     # Re-typed a book order at the confirm step — update items and re-confirm,
     # rather than dumping the customer into the catalog.
-    reparsed = bc.parse_customer_order(text)
+    reparsed, withdrawn = bc.split_on_sale(bc.parse_customer_order(text))
+    if withdrawn:
+        _send_text(phone, WITHDRAWN_TITLE_REPLY)
     if reparsed:
         code = order["order_code"]
         totals = bc.divya_order_terms(order.get("phone"), reparsed,
@@ -1379,6 +1391,21 @@ def _add_books_to_order(phone: str, order: dict, add_items: dict[str, int]) -> l
     ]
 
 
+# Stricter than _wants_more_books, which takes the bare word "book" as enough.
+_MORE_COPIES_RE = re.compile(r"\b(more|another|add|extra|additional)\b|കൂടി", re.I)
+
+
+def _is_an_addition(text: str, order: dict, items: dict) -> bool:
+    """Whether naming `items` mid-order asks for more, or only mentions them.
+
+    With one title on sale, "I paid for Aksharathelicham" names a book the
+    customer already has. Adding a copy would raise what they owe, so a title
+    already in the order needs the customer to actually ask for more.
+    """
+    have = order.get("items") or {}
+    return any(not have.get(k) for k in items) or bool(_MORE_COPIES_RE.search(text or ""))
+
+
 def resolve_stuck_message(phone: str, text: str, order: dict) -> list[str] | None:
     """Understand a mid-flow message before the caller falls back to its canned
     reply. Ladder: deterministic book parse → Haiku book parse → price question
@@ -1388,9 +1415,12 @@ def resolve_stuck_message(phone: str, text: str, order: dict) -> list[str] | Non
         return None
 
     # 1. Cheap deterministic book parse (no LLM).
-    items = bc.parse_customer_order(text)
-    if items:
-        return _add_books_to_order(phone, order, items)
+    items, withdrawn = bc.split_on_sale(bc.parse_customer_order(text))
+    if items and _is_an_addition(text, order, items):
+        added = _add_books_to_order(phone, order, items)
+        return [WITHDRAWN_TITLE_REPLY, *added] if withdrawn else added
+    if withdrawn and bc.names_a_withdrawn_title(text):
+        return [WITHDRAWN_TITLE_REPLY]
 
     # 2. Cheap keyword intents (no LLM).
     if _is_price_question(text):
@@ -1399,9 +1429,8 @@ def resolve_stuck_message(phone: str, text: str, order: dict) -> list[str] | Non
     if _wants_more_books(text):
         return [
             "📚 ഏത് പുസ്തകം ചേർക്കണം? / Which book to add?\n"
-            "• Aksharamrutham (Malayalam) ₹200\n"
-            "• Vidyamrut (Hindi) ₹150\n"
-            "• Easy English ₹200\n"
+            + "".join(f"• {bc.BOOKS[k]['label']} ₹{bc.BOOKS[k]['price']}\n"
+                      for k in bc.BOOK_KEYS) +
             "പേര് ടൈപ്പ് ചെയ്യൂ / just type the name."
         ]
 
@@ -1413,7 +1442,7 @@ def resolve_stuck_message(phone: str, text: str, order: dict) -> list[str] | Non
 
     # 4. Haiku book extraction — last machine attempt before a human.
     items = _llm_parse_books(text)
-    if items:
+    if items and _is_an_addition(text, order, items):
         return _add_books_to_order(phone, order, items)
 
     # 5. Both machine layers failed → escalate.
@@ -1817,7 +1846,7 @@ def _abandoned_message(order: dict) -> str:
         "നിങ്ങൾ ഓർഡർ തുടങ്ങിയിരുന്നു, പക്ഷേ പൂർത്തിയാക്കിയില്ല.\n"
         "You started an order but didn't finish it." + line +
         "\n\nReply *books* to continue — it only takes a minute! 🙏\n"
-        "_Aksharamrutham · Vidyamrut · Easy English_"
+        f"_{' · '.join(_BOOK_TITLE[k] for k in bc.BOOK_KEYS)}_"
     )
 
 
@@ -2084,14 +2113,15 @@ def _create_divya_confirmed(code, name, phone, address, items,
 
 
 # Buttons offered when asking Anu which book a forwarded order is for.
-_BOOK_BUTTONS = [("abook_malayalam", "📕 Aksharamrutham"),
-                 ("abook_hindi",     "📗 Vidyamrut"),
-                 ("abook_english",   "📘 Easy English")]
+# Only titles on sale: a button for a withdrawn one books a copy that cannot be
+# supplied.
+_BOOK_BUTTONS = [(f"abook_{k}", f"📕 {bc.BOOKS[k]['label'].split(' (')[0]}")
+                 for k in bc.BOOK_KEYS]
 
 
 # ── Free-form intake: auto-combine across messages, confirm before saving ─────
 ANU_BUFFER_TTL_MIN = 20
-_BOOK_TITLE = {"malayalam": "Aksharamrutham", "hindi": "Vidyamrut", "english": "Easy English"}
+_BOOK_TITLE = {k: bc.BOOKS[k]["label"].split(" (")[0] for k in bc.ITEM_KEYS}
 
 
 def _anu_session() -> dict:
@@ -2364,8 +2394,14 @@ def _handle_anu_freeform(text: str) -> None:
     # A book-button tap: if an order is already staged, ADD this book to it (one
     # order, one confirm) instead of re-staging a parallel single-book order.
     # Otherwise turn it into plain text the parser understands (the first book).
-    bm = re.match(r"^abook_(malayalam|hindi|english)$", msg)
+    bm = re.match(r"^abook_([a-z]+)$", msg)
+    tapped = bm.group(1) if bm else None
     if bm:
+        if tapped not in bc.BOOK_KEYS:      # a button sent before the title was withdrawn
+            _send_buttons(VERIFIER_PHONE,
+                          f"⚠️ {_BOOK_TITLE.get(tapped, 'That book')} is no longer available. "
+                          "Order the new edition instead?", _BOOK_BUTTONS)
+            return
         if _anu_session().get("step") == "anu_staged":
             _anu_add_book_to_staged(bm.group(1))
             return
@@ -2380,6 +2416,11 @@ def _handle_anu_freeform(text: str) -> None:
         return
 
     o = _assemble(anu_parser.parse_order_message(raw))
+    if tapped:
+        # Her tap settles the book. Re-reading it out of the combined text could
+        # find the withdrawn title she was just asked to replace, and loop.
+        o["items"] = {tapped: o["copies"]}
+        o["book_explicit"] = True
 
     # Deterministic safety net: the LLM occasionally misclassifies a clear
     # name+postal-address forward as "not an order", leaving no name and dead-
@@ -2400,6 +2441,14 @@ def _handle_anu_freeform(text: str) -> None:
     if len(o["phone"]) < 10:                            # missing phone → ask
         _anu_save_buffer(raw, "anu_intake")
         _send_text(VERIFIER_PHONE, f"📞 What's the phone number for *{o['name']}*?")
+        return
+    gone = [k for k in o["items"] if k not in bc.BOOK_KEYS]
+    if gone:                                            # withdrawn → say so, then ask
+        _anu_save_buffer(raw, "anu_intake")
+        names = " and ".join(_BOOK_TITLE.get(k, k) for k in gone)
+        _send_buttons(VERIFIER_PHONE,
+                      f"⚠️ {names} no longer available. Order the new edition for "
+                      f"*{o['name']}* ({o['copies']} copy/s)?", _BOOK_BUTTONS)
         return
     if not o["items"] or not o["book_explicit"]:        # book not named → ask
         _anu_save_buffer(raw, "anu_intake")

@@ -41,7 +41,10 @@ def _record_cost(msg, elapsed_ms: int) -> None:
         logger.warning("anu_parser cost logging failed: %s", exc)
 
 # Canonical book keys ↔ titles (kept in sync with book_catalog.BOOKS).
+# The withdrawn three stay so a request for one is recognised and refused by
+# name, rather than read as the edition on sale.
 BOOK_TITLES = {
+    "aksharathelicham": "Aksharathelicham",
     "malayalam": "Aksharamrutham",
     "hindi":     "Vidyamrut",
     "english":   "Easy English",
@@ -68,7 +71,7 @@ _TOOL = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "title": {"type": "string", "enum": ["malayalam", "hindi", "english"]},
+                        "title": {"type": "string", "enum": list(BOOK_TITLES)},
                         "qty": {"type": "integer"},
                     },
                     "required": ["title", "qty"],
@@ -76,7 +79,7 @@ _TOOL = {
             },
             "book_explicit": {
                 "type": "boolean",
-                "description": "true ONLY if a specific book title was actually named in the text (e.g. 'Aksharamrutham'/'അക്ഷരാമൃതം'). false if no book was named or you inferred it.",
+                "description": "true ONLY if a specific book title was actually named in the text (e.g. 'Aksharathelicham'/'അക്ഷരത്തെളിച്ചം'). false if no book was named or you inferred it.",
             },
             "needs_clarification": {
                 "type": "boolean",
@@ -98,7 +101,8 @@ number (e.g. "8."). Each order has a customer name, a postal address with a
 or bare), and a number of copies ("1 Copy", "I Copy" = 1 copy).
 
 Books in this campaign (enum keys):
-- "malayalam" = Aksharamrutham
+- "aksharathelicham" = Aksharathelicham (the edition on sale now)
+- "malayalam" = Aksharamrutham (a DIFFERENT, older book; never swap the two)
 - "hindi"     = Vidyamrut
 - "english"   = Easy English
 

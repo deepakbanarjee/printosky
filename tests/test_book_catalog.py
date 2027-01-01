@@ -427,10 +427,20 @@ class TestParseCustomerOrder:
         assert parse_customer_order("2 easy english") == {"english": 2}
 
     def test_language_words(self):
-        assert parse_customer_order("malayalam book venam") == {"malayalam": 1}
+        assert parse_customer_order("malayalam book venam") == {"aksharathelicham": 1}
 
     def test_multi_book_defaults_one_each(self):
-        assert parse_customer_order("malayalam and hindi") == {"malayalam": 1, "hindi": 1}
+        assert parse_customer_order("malayalam and hindi") == {"aksharathelicham": 1, "hindi": 1}
+
+    def test_the_edition_on_sale(self):
+        assert parse_customer_order("2 Aksharathelicham") == {"aksharathelicham": 2}
+        assert parse_customer_order("അക്ഷരത്തെളിച്ചം വേണം") == {"aksharathelicham": 1}
+
+    def test_split_on_sale_separates_withdrawn_titles(self):
+        from book_catalog import split_on_sale
+        assert split_on_sale({"aksharathelicham": 2, "hindi": 1}) == \
+            ({"aksharathelicham": 2}, ["hindi"])
+        assert split_on_sale(None) == ({}, [])
 
     def test_vidyamrut_alias(self):
         assert parse_customer_order("vidyamrut 3") == {"hindi": 3}

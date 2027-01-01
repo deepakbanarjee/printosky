@@ -544,9 +544,7 @@ def test_divya_self_order_via_website_template_is_courier_free(fake):
         "Name: Divya M\n"
         "Phone: 9947184088\n"      # delivery contact can differ from her own number
         "Address: 12 MG Road, Thrissur 680001\n"
-        "Aksharamrutham: 1\n"
-        "Vidyamrut: 1\n"
-        "Easy English: 1\n"
+        "Aksharathelicham: 2\n"
         "Delivery: courier\n"
     )
     res = book_bot.maybe_handle_book(bc.DIVYA_PHONE, web_order)
@@ -554,7 +552,7 @@ def test_divya_self_order_via_website_template_is_courier_free(fake):
     code = _code(db)
     order = db.orders[code]
     assert order["courier"] == 0.0
-    assert order["grand_total"] == order["books_total"] == 549.0
+    assert order["grand_total"] == order["books_total"] == 500.0
 
 
 @pytest.mark.integration
@@ -1380,11 +1378,11 @@ def test_parsed_confirm_change_reopens_catalog(fake):
 
 def test_typed_order_creates_confirm(fake):
     db, sent = fake
-    out = book_bot.maybe_handle_book("91555", "Aksharamrutham 1 copy")
+    out = book_bot.maybe_handle_book("91555", "Aksharathelicham 1 copy")
     assert out == []
     assert db.sessions["91555"]["step"] == "book_confirm_parsed"
     order = db.get_active_book_order("91555")
-    assert order["items"] == {"malayalam": 1}
+    assert order["items"] == {"aksharathelicham": 1}
     assert sent["buttons"] and "ord_yes" in sent["buttons"][-1]
 
 
@@ -1419,11 +1417,11 @@ def test_parsed_confirm_retyped_order_reconfirms(fake):
     db.update_book_order("XTR-7", items={"malayalam": 1},
                          books_total=200, courier=75, grand_total=275)
     db.save_session("supabase", "91666", step="book_confirm_parsed")
-    out = book_bot.maybe_handle_book("91666", "hindi book venam")
+    out = book_bot.maybe_handle_book("91666", "aksharathelicham 2")
     assert out == []
     # Still confirming (not dumped to the catalog); items updated; re-confirmed.
     assert db.sessions["91666"]["step"] == "book_confirm_parsed"
-    assert db.get_active_book_order("91666")["items"] == {"hindi": 1}
+    assert db.get_active_book_order("91666")["items"] == {"aksharathelicham": 2}
     assert sent["buttons"] and "ord_yes" in sent["buttons"][-1]
 
 
@@ -1529,8 +1527,8 @@ def test_resolve_adds_named_book(fake, monkeypatch):
     db, sent = fake
     monkeypatch.setattr(book_bot, "_llm_parse_books", lambda t: None)
     order = _mk_pay_order(db, {"malayalam": 1})
-    replies = book_bot.resolve_stuck_message(PHONE, "Easy English", order)
-    assert db.orders["R1"]["items"] == {"malayalam": 1, "english": 1}
+    replies = book_bot.resolve_stuck_message(PHONE, "Aksharathelicham", order)
+    assert db.orders["R1"]["items"] == {"malayalam": 1, "aksharathelicham": 1}
     assert "Added" in replies[0]
 
 
@@ -1584,9 +1582,9 @@ def test_handle_pay_adds_book_before_screenshot_loop(fake, monkeypatch):
     monkeypatch.setattr(book_bot, "_llm_parse_books", lambda t: None)
     _mk_pay_order(db, {"malayalam": 1}, code="P1")
     order = db.get_book_order("P1")
-    book_bot._handle_pay(PHONE, "Easy English", order)
-    assert db.orders["P1"]["items"] == {"malayalam": 1, "english": 1}
-    assert float(db.orders["P1"]["grand_total"]) == 500.0
+    book_bot._handle_pay(PHONE, "Aksharathelicham", order)
+    assert db.orders["P1"]["items"] == {"malayalam": 1, "aksharathelicham": 1}
+    assert float(db.orders["P1"]["grand_total"]) == 550.0   # 200 + 250 + courier 100
 
 
 # ── Anu intake: multi-book accumulation + idempotent confirm (Bug 1) ──────────
@@ -1606,11 +1604,11 @@ def test_second_book_tap_accumulates_into_one_order(fake, monkeypatch):
     created = []
     monkeypatch.setattr(book_bot, "_create_divya_confirmed",
                         lambda *a, **k: created.append(a))
-    _stage_anu_order(items={"malayalam": 1})
-    # Anu taps a second book button while an order is already staged.
-    book_bot._handle_anu_freeform("abook_english")
+    _stage_anu_order(items={"aksharathelicham": 1})
+    # Anu taps a book button again while an order is already staged.
+    book_bot._handle_anu_freeform("abook_aksharathelicham")
     blob = json.loads(db.sessions[book_bot.VERIFIER_PHONE]["saved_json"])
-    assert blob["order"]["items"] == {"malayalam": 1, "english": 1}   # accumulated
+    assert blob["order"]["items"] == {"aksharathelicham": 2}          # accumulated
     assert db.sessions[book_bot.VERIFIER_PHONE]["step"] == "anu_staged"  # still one
     assert created == []                                             # nothing saved yet
     assert sent["buttons"] and sent["buttons"][-1][0] == "aok"       # one confirm re-shown
