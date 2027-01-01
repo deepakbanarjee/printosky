@@ -133,7 +133,9 @@ def _handle_admin_send(h, body: bytes) -> None:
     from whatsapp_notify import _send
     try:
         warning = _service_window_warning(phone)
-        ok = _send(phone, message)
+        from repeat_guard import repeats_ok
+        with repeats_ok():          # a person typed this; send what they typed
+            ok = _send(phone, message)
         if ok:
             # whatsapp_notify._send already logged this to conversation_log on
             # the way out. Logging it again here put every staff reply in the
@@ -180,7 +182,9 @@ def _handle_admin_start_book_order(h, body: bytes) -> None:
         # Take over a dropped cart: resume the customer at the step they stalled
         # on (re-issues that prompt) instead of wiping their items/address. A
         # customer with no cart yet just gets the opening book list.
-        relay = book_bot.resume_order(phone)
+        from repeat_guard import repeats_ok
+        with repeats_ok():          # staff asked for the prompt to go again
+            relay = book_bot.resume_order(phone)
         from ops_watchdog import guard
         from whatsapp_notify import _send
         for msg in (relay or []):
@@ -189,7 +193,9 @@ def _handle_admin_start_book_order(h, body: bytes) -> None:
             with guard("admin.book_resume",
                        f"could not relay a resumed book order to {phone}",
                        reraise=False):
-                if not _send(phone, msg):
+                with repeats_ok():
+                    sent = _send(phone, msg)
+                if not sent:
                     raise RuntimeError("WhatsApp send returned False")
         _clear_needs_human(phone)   # staff acted -> drop the SOS pill
         _json_response(h, 200, {"ok": True})

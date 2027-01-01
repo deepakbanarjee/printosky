@@ -374,6 +374,15 @@ listed only withdrawn titles. All of them now go through
 
 ---
 
+### Messages to customers (added with Phase 4)
+
+- **No message twice.** `repeat_guard.py` checks every automated message against
+  `conversation_log` before it leaves. If the bot could only repeat itself, the
+  customer gets the Printosky number once and staff are alerted.
+- **When a person has to answer**, the customer is told so and given
+  94469 03907: WhatsApp any time (answered in working hours), calls 9 to 5. The
+  wording lives in `customer_contact.py`.
+
 ## 9. The open questions, and the answers given
 
 1. **WhatsApp book sales** → *resume with the new edition.* **Built:**

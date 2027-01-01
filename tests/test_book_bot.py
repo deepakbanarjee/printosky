@@ -1476,7 +1476,7 @@ def test_add_books_guard_blocks_completed_order(fake, monkeypatch):
     replies = book_bot._add_books_to_order(PHONE, order, {"english": 1})
     assert db.orders["R2"]["items"] == {"malayalam": 1}      # NOT re-charged
     assert db.sessions[PHONE]["needs_human"] is True
-    assert replies == []
+    assert replies == [book_bot.HANDOFF_TEXT]
     assert any(p == book_bot.VERIFIER_PHONE for p, _ in calls)
 
 
@@ -1489,7 +1489,7 @@ def test_escalate_to_human_holds_bot_and_pings_anu(fake, monkeypatch):
     monkeypatch.setattr(book_bot, "_send_text", lambda p, m: calls.append((p, m)))
     order = _mk_pay_order(db, code="R3")
     replies = book_bot._escalate_to_human(PHONE, order, "Is cash on delivery available")
-    assert replies == []
+    assert replies == [book_bot.HANDOFF_TEXT]
     assert db.sessions[PHONE]["needs_human"] is True
     anu = [m for p, m in calls if p == book_bot.VERIFIER_PHONE]
     assert anu and "Needs a human" in anu[0]
@@ -1562,7 +1562,7 @@ def test_resolve_escalates_unknown(fake, monkeypatch):
     monkeypatch.setattr(book_bot, "_send_text", lambda p, m: calls.append((p, m)))
     order = _mk_pay_order(db)
     replies = book_bot.resolve_stuck_message(PHONE, "Is cash on delivery available", order)
-    assert replies == []
+    assert replies == [book_bot.HANDOFF_TEXT]
     assert db.sessions[PHONE]["needs_human"] is True
     assert any(p == book_bot.VERIFIER_PHONE for p, _ in calls)
 

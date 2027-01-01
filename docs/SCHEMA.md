@@ -264,8 +264,8 @@ Webhook idempotency dedupe table (TASK-013).
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `event_id` | text | NO | — | **PK** — wamid / razorpay event id |
-| `handler` | text | NO | — | `meta` / `razorpay_print` / `razorpay_acad` |
+| `event_id` | text | NO | — | **PK** — wamid / razorpay event id, or `say:<hash>` for an outbound message (`repeat_guard.py`) |
+| `handler` | text | NO | — | `meta` / `razorpay_print` / `razorpay_acad` / `outbound` |
 | `received_at` | timestamptz | NO | `now()` | |
 | `result` | jsonb | YES | — | optional handler return |
 

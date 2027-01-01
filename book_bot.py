@@ -30,6 +30,7 @@ import re
 import book_catalog as bc
 import db_cloud as _dbc
 import anu_parser
+from customer_contact import CONTACT_LINE, HANDOFF_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -1332,7 +1333,8 @@ def _balance_reply(order: dict) -> str:
 
 
 def _escalate_to_human(phone: str, order: dict, customer_msg: str) -> list[str]:
-    """Both machine layers failed — hold the bot and ping Anu. No customer reply."""
+    """Both machine layers failed — ping Anu, and give the customer the
+    Printosky number (the send layer makes sure they get it only once)."""
     code = order.get("order_code") or "—"
     _dbc.save_session(DB, phone, step="book_pay", needs_human=True)
     try:
@@ -1350,7 +1352,7 @@ def _escalate_to_human(phone: str, order: dict, customer_msg: str) -> list[str]:
             f"(bot guess: {guess}) — please reply to them directly.")
     except Exception as exc:
         logger.error("escalation notify failed for %s: %s", code, exc)
-    return []
+    return [HANDOFF_TEXT]
 
 
 def _add_books_to_order(phone: str, order: dict, add_items: dict[str, int]) -> list[str]:
@@ -1489,7 +1491,8 @@ def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
         _send_text(phone,
                    f"✅ *{code}* ന്റെ പേയ്മെന്റ് വിവരം ലഭിച്ചു.\n\n"
                    "ഇപ്പോൾ സ്ഥിരീകരിക്കുന്നു — ഉടൻ അപ്ഡേറ്റ് ലഭിക്കും. നന്ദി! 🙏\n"
-                   f"We're confirming it now for *{code}* — you'll get an update shortly.")
+                   f"We're confirming it now for *{code}* — you'll get an update during working hours.\n"
+                   + CONTACT_LINE)
         return []
     # Before looping the screenshot prompt, try to understand what they said
     # (add a book, ask the balance, or escalate to a human).
@@ -1816,7 +1819,8 @@ def handle_payment_proof(phone: str, content: bytes, mime_type: str) -> list[str
         logger.error("forward to verifier failed for %s: %s", code, exc)
     return [
         f"✅ Got your payment screenshot for *{code}*.\n\n"
-        "We're verifying it now — you'll receive an update shortly. Thank you! 🙏"
+        "We're checking it now and will message you here during working hours. "
+        "Thank you! 🙏\n" + CONTACT_LINE
     ]
 
 
@@ -2219,7 +2223,7 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
         # Pre-booking: the balance is due at purchase, so don't ask for it now.
         if cust:
             _send_text(cust,
-                       f"⚠️ We couldn't verify your payment for *{code}*. Please call 94469 03907."
+                       f"⚠️ We couldn't verify your payment for *{code}*.\n{CONTACT_LINE}"
                        if rejected else
                        f"✅ Booking received: ₹{paid:.0f} for *{code}*. "
                        f"Balance ₹{balance:.0f} is payable at purchase.")
@@ -2230,7 +2234,8 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
                     "Please send a clear screenshot of the remaining payment. 🙏"
                     if paid > 0 else
                     "Please send a clear screenshot of the payment. 🙏")
-            _send_text(cust, f"⚠️ We couldn't verify that payment for *{code}*. " + tail)
+            _send_text(cust, f"⚠️ We couldn't verify that payment for *{code}*. "
+                       + tail + "\n" + CONTACT_LINE)
         else:
             _send_text(cust,
                        f"✅ Received ₹{paid:.0f} for *{code}*. Balance ₹{balance:.0f}. "
@@ -2512,7 +2517,7 @@ def _handle_payment_verdict(action: str, code: str) -> None:
         _dbc.save_session(DB, cust, step="book_pay", needs_human=False)
         _send_text(cust, f"⚠️ We couldn't verify your payment for *{code}*. "
                          "Please *resend a clear screenshot* of the payment, "
-                         "or contact us if you've already paid. 🙏")
+                         "or contact us if you've already paid. 🙏\n" + CONTACT_LINE)
     _send_text(VERIFIER_PHONE, f"❌ Rejected *{code}* — customer asked to resend.")
 
 

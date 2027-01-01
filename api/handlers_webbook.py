@@ -232,7 +232,7 @@ def _handle_web_book_proof(h, body: bytes) -> None:
         return
     code = str(data.get("order_code") or "").strip().upper()
     if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
-        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        _refuse(h, 400, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "order_code")
         return
     mime = _PROOF_MIME.get(str(data.get("mime_type") or "").strip().lower())
     if not mime:
@@ -258,7 +258,7 @@ def _handle_web_book_proof(h, body: bytes) -> None:
 
     order = db_cloud.get_book_order(code) or {}
     if not order or order.get("source") != "website":
-        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+        _refuse(h, 404, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "order_code", code)
         return
 
@@ -317,7 +317,7 @@ def _handle_web_book_order(h, body: bytes) -> None:
         report("webbook.save", False,
                f"a book order from {order['name']} ({order['phone']}) could not be "
                f"saved — they are on the website with no order. Call them.")
-        _refuse(h, 500, "We could not save your order. Please call 94469 03907.", "save", code)
+        _refuse(h, 500, "We could not save your order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "save", code)
         return
     report("webbook.save", True, "book orders are saving")
     note_outcome("ok")
@@ -341,7 +341,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
     code = str(data.get("order_code") or "").strip().upper()
     ref = clean_payment_ref(data.get("payment_ref"))
     if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
-        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        _refuse(h, 400, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "order_code")
         return
     if not ref:
         _refuse(h, 400, "Please enter the UPI transaction ID from your payment.",
@@ -350,7 +350,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
 
     order = db_cloud.get_book_order(code) or {}
     if not order or order.get("source") != "website":
-        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+        _refuse(h, 404, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "order_code", code)
         return
     if order.get("payment_ref"):
@@ -368,7 +368,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
         report("webbook.save", False,
                f"payment ref {ref} for {code} could not be saved — the customer has "
                f"paid and we have not recorded it. Fix it in admin.")
-        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+        _refuse(h, 500, "We could not save your payment reference. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "save", code)
         return
     # The pending ledger row puts it under "Payments to verify" in admin.
@@ -376,7 +376,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
         report("webbook.save", False,
                f"{code} has payment ref {ref} but no ledger row — it will not show "
                f"under Payments to verify. Check it in admin.")
-        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+        _refuse(h, 500, "We could not save your payment reference. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "save", code)
         return
     report("webbook.save", True, "book orders are saving")

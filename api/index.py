@@ -787,10 +787,8 @@ def _handle_help_request(sender: str, trigger: str) -> None:
         )
     except Exception as exc:
         logger.warning(f"send_staff_alert in _handle_help_request failed: {exc}")
-    ack = (
-        "Got it — I've alerted the team. "
-        "Someone will message you shortly. You can keep typing in the meantime."
-    )
+    from customer_contact import HANDOFF_TEXT
+    ack = HANDOFF_TEXT
     try:
         # _send_meta logs the outbound to conversation_log on success; don't
         # double-log here.
@@ -955,8 +953,9 @@ def _handle_vendor_message(sender: str, text: str, vendor: str) -> None:
     except Exception as exc:
         logger.warning(f"vendor send_staff_alert failed for {sender}: {exc}")
     try:
+        from customer_contact import CONTACT_LINE
         _send(sender, "🙏 Thanks — I've passed this to our team. "
-                      "Someone will confirm your order shortly.")
+                      "Someone will confirm your order.\n" + CONTACT_LINE)
     except Exception as exc:
         logger.warning(f"vendor ack failed for {sender}: {exc}")
 
@@ -1002,11 +1001,13 @@ def _handle_text(sender: str, text: str, name: str | None = None) -> None:
                         # _send (whatsapp_notify._send) takes a plain STRING and
                         # builds the Meta payload itself. Passing a dict here made
                         # the message body a dict → Meta 400 → OTP never delivered.
-                        _send(
-                            sender,
-                            f"Your Printosky verification code is: *{_code}*\n\n"
-                            "Valid for 10 minutes. Do not share this code.",
-                        )
+                        from repeat_guard import repeats_ok
+                        with repeats_ok():   # asking again must resend the code
+                            _send(
+                                sender,
+                                f"Your Printosky verification code is: *{_code}*\n\n"
+                                "Valid for 10 minutes. Do not share this code.",
+                            )
             except Exception as _oe:
                 logger.error("GETOTP handler error %s: %s", sender, _oe)
         return
@@ -1598,6 +1599,8 @@ def _process_meta_webhook(data: dict) -> None:
         logger.error("Instagram webhook dispatch failed: %s", exc)
         return
 
+    from repeat_guard import customer_turn
+
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
             value    = change.get("value", {})
@@ -1682,7 +1685,8 @@ def _process_meta_webhook(data: dict) -> None:
                             logger.error("store_dispatch routing failed: %s", e)
 
                         if not handled_as_store:
-                            _handle_text(sender, text, name=pushname)
+                            with customer_turn(sender, text):
+                                _handle_text(sender, text, name=pushname)
                         try:
                             from db_cloud import log_message, upsert_contact
                             log_message(sender, "inbound", text, message_type="text")
@@ -1697,7 +1701,8 @@ def _process_meta_webhook(data: dict) -> None:
                     mime     = blk.get("mime_type", "")
                     fname    = blk.get("filename", "")
                     if media_id:
-                        storage_path = _handle_media(sender, msg_type, media_id, mime, fname)
+                        with customer_turn(sender):
+                            storage_path = _handle_media(sender, msg_type, media_id, mime, fname)
                         try:
                             from db_cloud import log_message, upsert_contact
                             log_message(sender, "inbound",
@@ -1759,7 +1764,8 @@ def _process_meta_webhook(data: dict) -> None:
                             upsert_contact(sender, name=pushname)
                         except Exception:
                             pass
-                        _handle_text(sender, reply_id, name=pushname)
+                        with customer_turn(sender):
+                            _handle_text(sender, reply_id, name=pushname)
 
 
 def _process_service_payment(job: dict, payment: dict) -> None:
