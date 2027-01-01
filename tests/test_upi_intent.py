@@ -70,11 +70,10 @@ def test_a_bad_amount_raises_rather_than_building_a_link(amount):
 
 
 @pytest.mark.unit
-def test_the_booking_is_what_is_asked_for_not_the_order_total():
-    """A pre-booking collects ₹100 a copy now and the rest at purchase. Quoting
-    the grand total here would over-ask by hundreds of rupees."""
-    booking = ui.build_intent("XTR-20270101-F6BA4733", 200)
-    assert _params(booking)["am"] == "200.00"
+def test_the_amount_asked_for_is_the_one_passed():
+    """On a part-paid order the balance is asked for, not the order total."""
+    balance = ui.build_intent("XTR-20270101-F6BA4733", 200)
+    assert _params(balance)["am"] == "200.00"
 
 
 # ── the rest of the intent ────────────────────────────────────────────────────

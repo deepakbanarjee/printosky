@@ -11,9 +11,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Aksharathelicham by Dr. Divya M – New Edition | Printosky</title>
   <link rel="canonical" href="https://printosky.com/books">
-  <meta name="description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. Pre-publication booking ₹100.">
+  <meta name="description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. ₹250 plus delivery.">
   <meta property="og:title" content="Aksharathelicham by Dr. Divya M – New Edition | Printosky">
-  <meta property="og:description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. Pre-publication booking ₹100.">
+  <meta property="og:description" content="Aksharathelicham, Dr. Divya M's primer for learning Malayalam letters. Updated 3rd edition. ₹250 plus delivery.">
   <meta property="og:url" content="https://printosky.com/books">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://printosky.com/assets/og-image.png">
@@ -34,10 +34,6 @@
     h3 { color:#6f2580; font-size:1.3rem; text-align:center; margin-bottom:8px; }
     label { display:block; font-weight:600; margin-top:10px; }
     input, textarea { display:block; width:100%; margin-top:4px; padding:10px 12px; border:1.5px solid #9bbfa9; border-radius:8px; font:inherit; font-size:16px; }
-    fieldset { border:0; margin-top:10px; }
-    legend { font-weight:600; }
-    .opt { display:flex; gap:10px; align-items:center; font-weight:400; margin-top:8px; }
-    .opt input { display:inline; width:20px; height:20px; margin:0; flex:none; }
     .total { font-size:1.15rem; font-weight:800; color:#128040; text-align:center; margin:16px 0; }
     .pay { background:#eefaf3; border-radius:12px; padding:16px; text-align:center; }
     .pay img { display:block; width:100%; max-width:280px; height:auto; margin:10px auto; }
@@ -68,34 +64,30 @@
   <header><a href="/">Printosky</a></header>
   <main>
     <img class="cover" src="assets/book-aksharathelicham.jpg" alt="Front cover of Aksharathelicham by Dr. Divya M" width="700" height="954">
-    <div class="badge">Updated 3rd edition · Pre-publication</div>
+    <div class="badge">Updated 3rd edition</div>
     <h1>Aksharathelicham</h1>
     <h2 lang="ml">അക്ഷരത്തെളിച്ചം</h2>
     <p>by Dr. Divya M</p>
     <p>Published by Printosky</p>
-    <p class="price">Book now for ₹100</p>
-    <p>Pay the rest, with delivery charges, when you buy.</p>
+    <p class="price">₹250</p>
+    <p>Plus delivery, from ₹75. The form shows your full total.</p>
     <p>A primer that introduces Malayalam letters through structured practice, for children, teachers, parents and anyone learning to read Malayalam.</p>
     <form id="order">
-      <h3>Pre-book your copy</h3>
+      <h3>Order your copy</h3>
       <label>Name *<input name="name" autocomplete="name" required></label>
       <label>Phone *<input name="phone" type="tel" inputmode="numeric" autocomplete="tel" required></label>
       <label>Delivery address *<textarea name="address" rows="3" autocomplete="street-address" required></textarea></label>
       <label>PIN code *<input name="pincode" inputmode="numeric" maxlength="6" autocomplete="postal-code" required></label>
-      <fieldset><legend>Send by *</legend>
-        <label class="opt"><input type="radio" name="ship_by" value="courier" required> Regular courier</label>
-        <label class="opt"><input type="radio" name="ship_by" value="india_post"> India Post (₹15 extra)</label>
-      </fieldset>
       <label>Copies<input name="copies" type="number" min="1" max="20" value="1" required></label>
       <p class="total" id="total" aria-live="polite"></p>
       <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button class="btn" type="submit">Place my booking</button>
+      <button class="btn" type="submit">Place my order</button>
       <p id="msg" role="alert"></p>
     </form>
 
     <form id="pay" class="step2" style="display:none">
       <div class="saved">
-        <strong>Your booking is placed.</strong>
+        <strong>Your order is placed.</strong>
         <span class="code" id="code"></span>
         <span id="keep">Keep this number. Now pay to confirm it.</span>
       </div>
@@ -118,13 +110,13 @@
       <p class="either">Either one is enough — whichever is easier.</p>
       <button class="btn" type="submit">I have paid</button>
       <p id="msg2" role="alert"></p>
-      <p class="help">Trouble with the payment? We have your booking — WhatsApp 94469 03907 any time, or call 9 am to 5 pm, and we will take it from there.</p>
+      <p class="help">Trouble with the payment? We have your order — WhatsApp 94469 03907 any time, or call 9 am to 5 pm, and we will take it from there.</p>
     </form>
 
     <div id="done" class="done step2" style="display:none">
       <h3>Thank you!</h3>
-      <p>Booking <strong id="code2"></strong> received.</p>
-      <p>We will check your payment and confirm your copy.</p>
+      <p>Order <strong id="code2"></strong> received.</p>
+      <p>We will check your payment and confirm your order.</p>
     </div>
     <p class="help">Questions? WhatsApp 94469 03907 any time (we reply in working hours), or call 9 am to 5 pm</p>
   </main>
@@ -137,9 +129,16 @@
         msg2 = document.getElementById('msg2'), btn = f.querySelector('button'),
         payBtn = payForm.querySelector('button'), code = '';
 
+    // Price and courier for 1 to 20 copies, for the total shown here. The server
+    // prices the order itself; tests/test_web_book_order.py holds the two equal.
+    var PRICE = 250,
+        COURIER = [75, 100, 175, 200, 275, 300, 375, 400, 475, 500, 525, 570, 594, 665, 689, 760, 784, 855, 879, 902];
+
     function show() {
       var n = Math.min(20, Math.max(1, parseInt(f.copies.value, 10) || 1));
-      total.textContent = 'Booking amount: \u20b9' + (n * 100);
+      var books = n * PRICE, courier = COURIER[n - 1];
+      total.textContent = 'Total: \u20b9' + (books + courier)
+        + ' (books \u20b9' + books + ' + delivery \u20b9' + courier + ')';
     }
     f.copies.addEventListener('input', show); show();
 
@@ -155,7 +154,7 @@
       });
     }
 
-    // Step 1 — details only. The booking is saved before any money is asked for,
+    // Step 1 — details only. The order is saved before any money is asked for,
     // so a customer who stops at the payment step is still a real order we hold.
     f.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -165,7 +164,7 @@
       post('/order/book', data, function (j) {
         code = j.order_code;
         document.getElementById('code').textContent = code;
-        document.getElementById('amount').textContent = '\u20b9' + j.booking;
+        document.getElementById('amount').textContent = '\u20b9' + j.amount;
         showPay(j);
         f.style.display = 'none';
         payForm.style.display = 'block';
@@ -183,7 +182,7 @@
       if (!j.pay_link) { return; }
       var a = document.getElementById('paynow');
       a.href = j.pay_link;
-      document.getElementById('amount2').textContent = j.booking;
+      document.getElementById('amount2').textContent = j.amount;
       a.style.display = 'block';
       document.getElementById('orscan').style.display = 'block';
     }
@@ -224,7 +223,7 @@
       });
     });
 
-    // Step 2 — the reference, or the screenshot, against that booking.
+    // Step 2 — the reference, or the screenshot, against that order.
     payForm.addEventListener('submit', function (e) {
       e.preventDefault();
       msg2.className = ''; msg2.textContent = '';

@@ -520,7 +520,7 @@ def _handle_admin_book_order_cancel(h, order_code: str) -> None:
 
 
 def _handle_admin_balance_received(h, order_code: str) -> None:
-    """POST /admin/book-orders/<code>/balance-received — a pre-booked order's
+    """POST /admin/book-orders/<code>/balance-received — a part-paid order's
     remaining amount was collected. Records it on the payment ledger, which
     confirms the order.
     """
@@ -790,7 +790,6 @@ def _handle_admin_payments_to_verify(h) -> None:
         return
     try:
         from db_cloud import list_book_orders, get_book_payments, book_amount_paid
-        from book_catalog import PREBOOK_AMOUNT
         out = []
         # Keep an order in the panel until its payment is fully cleared (confirmed):
         # payment_review = a screenshot to act on; partially_paid = money in but a
@@ -809,7 +808,6 @@ def _handle_admin_payments_to_verify(h) -> None:
                     "items": o.get("items"), "status": status,
                     "grand_total": grand, "paid": paid, "balance": grand - paid,
                     "source": o.get("source"), "payment_ref": o.get("payment_ref"),
-                    "booking": PREBOOK_AMOUNT * int((o.get("items") or {}).get("aksharathelicham") or 0),
                     "pending": pending,
                 })
         _json_response(h, 200, {"payments": out})
@@ -956,12 +954,11 @@ def _handle_admin_book_order_from_chat(h, body) -> None:
 def _handle_admin_book_order_create(h, body) -> None:
     """POST /admin/book-orders/create — staff create a walk-in / in-store order.
     Body: {items:{aksharathelicham,malayalam,hindi,english}, name, phone, address,
-    payment_mode, handed_over, prebook}.
+    payment_mode, handed_over, payment_collected_by}.
     handed_over=true → no courier, status 'delivered'. Else → courier added, status 'confirmed'.
-    prebook=true → pre-publication booking: status 'awaiting_payment', payment
-    pending, only the ₹PREBOOK_AMOUNT-per-copy booking due now. Used for phone
-    enquiries entered by hand, where no money has arrived yet — 'confirmed'
-    would claim it had.
+    payment_collected_by='pending' and not handed over → 'awaiting_payment', and
+    the customer is sent the QR for the full amount. Used for phone orders,
+    where no money has arrived yet: 'confirmed' would claim it had.
     """
     if not _auth_admin_pw(_admin_pw_from_request(h)):
         _json_response(h, 403, {"error": "Unauthorized"})
@@ -987,7 +984,6 @@ def _handle_admin_book_order_create(h, body) -> None:
     address      = (data.get("address") or "").strip() or None
     payment_mode = (data.get("payment_mode") or "cash").strip().lower()
     handed_over  = bool(data.get("handed_over"))
-    prebook      = bool(data.get("prebook"))
     payment_collected_by = (data.get("payment_collected_by") or "oxygen").strip().lower()
     if payment_collected_by not in ("oxygen", "divya", "pending"):
         payment_collected_by = "oxygen"
@@ -1005,16 +1001,11 @@ def _handle_admin_book_order_create(h, body) -> None:
     if not handed_over and not address:
         _json_response(h, 400, {"error": "A delivery address is required unless the order is handed over"})
         return
-    if prebook and handed_over:
-        _json_response(h, 400, {"error": "A pre-booking cannot also be handed over now"})
+    if data.get("prebook"):
+        # A console left open since before the pre-sale ended.
+        _json_response(h, 400, {"error": "Pre-booking has ended: the full amount is due now. "
+                                         "Reload this page and enter the order again."})
         return
-    if prebook and not items.get("aksharathelicham"):
-        _json_response(h, 400, {"error": "Pre-booking applies to Aksharathelicham only"})
-        return
-    if prebook:
-        # No money has arrived for a pre-booking, so it cannot be collected by
-        # anyone yet: the ledger must not show it against Oxygen or Divya.
-        payment_collected_by = "pending"
     try:
         import book_catalog as bc
         from db_cloud import create_walk_in_order
@@ -1027,12 +1018,10 @@ def _handle_admin_book_order_create(h, body) -> None:
         commission  = bc.commission_for(items)
         pradeep_commission = bc.pradeep_commission_for(items)
         code        = f"XTR-{datetime.now().strftime('%Y%m%d')}-{os.urandom(4).hex().upper()}"
-        if prebook:
-            status = "awaiting_payment"
+        if handed_over:
+            status = "delivered"
         else:
-            status = "delivered" if handed_over else "confirmed"
-        # grand_total stays the full amount owed; only the booking is due now.
-        booking = bc.PREBOOK_AMOUNT * int(items.get("aksharathelicham") or 0) if prebook else 0
+            status = "awaiting_payment" if payment_collected_by == "pending" else "confirmed"
         row = create_walk_in_order(code, name, phone, address, items,
                                    books_total, courier, grand, payment_mode, status,
                                    commission=commission,
@@ -1042,21 +1031,13 @@ def _handle_admin_book_order_create(h, body) -> None:
         if not row:
             _json_response(h, 500, {"error": "Could not create order"})
             return
-        out = {"ok": True, "order_code": code, "grand_total": grand}
-        if prebook:
-            out["booking"] = booking
-        _json_response(h, 200, out)
-        # Send payment QR via WhatsApp when payment is still pending. A
-        # pre-booking asks for the booking amount, not the full total.
+        _json_response(h, 200, {"ok": True, "order_code": code, "grand_total": grand,
+                                "unpaid": status == "awaiting_payment"})
+        # Send the full-amount payment QR when payment is still pending.
         if not handed_over and payment_collected_by == "pending":
             try:
                 import book_bot
-                caption = book_bot._prebook_caption(row, booking) if prebook else None
-                # Lock the QR to what is actually being asked for. A pre-booking
-                # collects the booking now and the balance at purchase, so
-                # encoding the grand total would over-ask by hundreds.
-                book_bot._send_qr(phone, row, caption,
-                                  amount=booking if prebook else None)
+                book_bot._send_qr(phone, row)
             except Exception as qr_exc:
                 logger.warning("walk-in QR send failed for %s: %s", code, qr_exc)
     except Exception as exc:
@@ -1187,8 +1168,6 @@ def _handle_admin_dispatch_sheet(h) -> None:
                 f'<div class="pod-banner">&#128424; PRINT FIRST: {", ".join(pod_files)}</div>'
                 if pod_files else ""
             )
-            if items.get("india_post"):
-                pod_banner += '<div class="pod-banner">SEND BY INDIA POST</div>'
             raw_phone = order.get("phone") or order.get("contact_phone") or "&mdash;"
             phone = (
                 raw_phone[2:]
@@ -1371,8 +1350,6 @@ def _handle_admin_book_order_edit(h, body, order_code: str) -> None:
             if not items:
                 _json_response(h, 400, {"error": "An order needs at least one book"})
                 return
-            if (order.get("items") or {}).get(bc.INDIA_POST_KEY):
-                items[bc.INDIA_POST_KEY] = 1
             totals = bc.compute_totals(items)
             deliv = fields.get("delivery_method") or order.get("delivery_method") or "courier"
             courier = 0.0 if deliv == "xtraa_office" else totals["courier"]
@@ -2098,8 +2075,6 @@ def _norm_book_items(raw) -> dict:
             q = 0
         if q > 0:
             out[k] = q
-    if out and (raw or {}).get("india_post"):
-        out["india_post"] = 1
     return out
 
 

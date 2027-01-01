@@ -45,7 +45,7 @@ REASONS = {
     PACK:     "To pack",
     COURIER:  "Packed, waiting for courier",
     TRACKING: "Dispatched without a tracking number",
-    UNPAID:   "Unpaid, follow up",
+    UNPAID:   "Unpaid or balance due, follow up",
     DELIVERY: "Delivery not confirmed",
     RETURN:   "Open return",
     UNKNOWN:  "Status not recognised",
@@ -62,9 +62,7 @@ _AGES_OUT = {TRACKING, UNPAID, DELIVERY}
 OLD_DAYS = 45
 
 # Nothing to do: finished, or a cart the nudge sweep already looks after.
-# partially_paid is a booking whose balance falls due later, unless a new
-# payment has come in against it (see classify).
-_QUIET = {"delivered", "cancelled", "rejected", "collecting", "partially_paid"}
+_QUIET = {"delivered", "cancelled", "rejected", "collecting"}
 CLOSED_STATUSES = ("delivered", "cancelled", "rejected")
 
 
@@ -122,7 +120,7 @@ def classify(order: dict, now: datetime, *, pending_since=None) -> dict | None:
         return _result(VERIFY, hours)
     if status in _QUIET:
         return None
-    if status == "awaiting_payment":
+    if status in ("awaiting_payment", "partially_paid"):
         return _result(UNPAID, _hours_since(order, now))
     if status == "confirmed":
         if order.get("packed_at"):

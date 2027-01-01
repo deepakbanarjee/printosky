@@ -42,7 +42,7 @@ def _reason(order, **kw):
     (_order("dispatched", 90, dispatched_at=_ago(30), tracking_no="EZ1"), None),
     (_order("dispatched", 400, dispatched_at=_ago(300), tracking_no="EZ1"), bb.DELIVERY),
     (_order("dispatched", 90, dispatched_at=_ago(30), delivery_method="xtraa_office"), None),
-    (_order("partially_paid", 500), None),                       # booked; balance due later
+    (_order("partially_paid", 500), "unpaid"),                   # balance is due now
     (_order("collecting", 500), None),
     (_order("delivered"), None),
     (_order("cancelled"), None),

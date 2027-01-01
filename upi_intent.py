@@ -65,9 +65,8 @@ def build_intent(order_code: str, amount: float, *,
                  note: str | None = None) -> str:
     """Build the `upi://pay?…` string for one payment.
 
-    `amount` is what the customer is being asked for now, which for a
-    pre-booking is the booking and NOT the order total. Passing the total by
-    mistake over-asks by hundreds of rupees, so the caller states it.
+    `amount` is what the customer is being asked for now. The caller states it,
+    because on a part-paid order that is the balance and not the order total.
 
     Raises UpiIntentError rather than returning a half-built string: a payment
     link that is wrong in a way nobody notices is worse than no link, because

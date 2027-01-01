@@ -40,14 +40,6 @@ SET_KEYS: list[str] = LEGACY_BOOK_KEYS
 # Everything an order can hold, current and historical.
 ITEM_KEYS: list[str] = [*BOOK_KEYS, *LEGACY_BOOK_KEYS]
 
-# Sent by India Post instead of courier: a flag kept in an order's items (so no
-# schema change) that adds a premium to the courier charge. It is not a book.
-INDIA_POST_KEY = "india_post"
-INDIA_POST_PREMIUM = 15
-
-# Pre-publication: paid per copy to book, the rest at purchase.
-PREBOOK_AMOUNT = 100
-
 # Price for a complete set of all three (one of each). Honours the poster offer.
 SET_PRICE = 549
 
@@ -88,11 +80,10 @@ def courier_charge(items: dict[str, int]) -> float:
 
     ₹75 for each 1 kg bracket the parcel opens, plus ₹25 for every book that
     rides along inside a bracket already paid for. Then the bulk discount on
-    the courier charge — 5% from 5 kg, 7.5% from 10 kg — and finally the India
-    Post premium, which is never discounted. Returns 0 for an empty cart.
+    the courier charge: 5% from 5 kg, 7.5% from 10 kg. One rate for everyone,
+    whoever carries the parcel. Returns 0 for an empty cart.
     """
-    clean = {k: int(q) for k, q in items.items()
-             if k != INDIA_POST_KEY and q and int(q) > 0}
+    clean = {k: int(q) for k, q in items.items() if q and int(q) > 0}
     if not clean:
         return 0.0
     weight = sum(_WEIGHT_G.get(k, 0) * q for k, q in clean.items())
@@ -107,8 +98,6 @@ def courier_charge(items: dict[str, int]) -> float:
         if weight >= threshold:
             base *= (1 - discount)
             break
-    if items.get(INDIA_POST_KEY):
-        base += INDIA_POST_PREMIUM
     return float(round(base))
 
 # Divya teacher (coordinator) earns a flat commission per physical book

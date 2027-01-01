@@ -8,7 +8,7 @@ import book_catalog as bc
 
 # Step 1 asks for details only — no payment reference.
 GOOD = {"name": "Asha", "phone": "+91 98470 00000", "address": "House 1, Thriprayar, Thrissur",
-        "pincode": "680566", "copies": "3", "ship_by": "courier"}
+        "pincode": "680566", "copies": "3"}
 CODE = "XTR-20270101-ABCDEF01"
 
 
@@ -52,7 +52,8 @@ def test_order_is_active_before_any_payment_is_asked_for(monkeypatch):
     seen, row = _post(monkeypatch, {**GOOD, "grand_total": 1})
     assert seen["status"] == 200
     assert seen["order_code"].startswith("XTR-")
-    assert seen["booking"] == 300
+    assert seen["amount"] == 925       # the whole amount, not a booking
+    assert seen["booking"] == 925      # pages opened before the change read this
     assert row["grand_total"] == 925  # 3 x 250 + 175 courier, computed here not sent
     assert row["status"] == "awaiting_payment"
     assert row["payment_collected_by"] == "pending"
@@ -62,17 +63,54 @@ def test_order_is_active_before_any_payment_is_asked_for(monkeypatch):
 
 def test_details_are_checked_and_the_honeypot_is_dropped(monkeypatch):
     for change in ({"phone": "123"}, {"pincode": "1"}, {"copies": 0},
-                   {"name": ""}, {"address": "x"}, {"ship_by": ""}, {"website": "spam"}):
+                   {"name": ""}, {"address": "x"}, {"website": "spam"}):
         seen, row = _post(monkeypatch, {**GOOD, **change})
         assert seen["status"] == 400 and not row, change
 
 
-def test_india_post_adds_15_and_is_not_counted_as_a_book(monkeypatch):
-    seen, row = _post(monkeypatch, {**GOOD, "ship_by": "india_post"})
-    assert row["items"] == {"aksharathelicham": 3, "india_post": 1}
-    assert row["grand_total"] == 940        # 750 books + 175 courier + 15 premium
-    # 2 copies are 900 g: one 1 kg bracket (₹75) plus ₹25 for the second copy.
-    assert bc.courier_charge({"aksharathelicham": 2}) == 100
+def test_there_is_no_choice_of_carrier_or_premium(monkeypatch):
+    """Also covers a page opened before the change, which still sends ship_by."""
+    for ship_by in ("india_post", "courier", None):
+        seen, row = _post(monkeypatch, {**GOOD, "ship_by": ship_by})
+        assert row["items"] == {"aksharathelicham": 3}
+        assert row["grand_total"] == 925
+
+
+def test_the_page_shows_the_total_the_server_will_ask_for():
+    """books.html prices the order in the browser as the customer types."""
+    import re
+    page = open("website/books.html", encoding="utf-8").read()
+    price = int(re.search(r"var PRICE = (\d+)", page).group(1))
+    courier = json.loads(re.search(r"COURIER = (\[.*?\]);", page).group(1))
+    assert len(courier) == wb.MAX_COPIES
+    for n, c in enumerate(courier, 1):
+        assert n * price + c == bc.compute_totals({"aksharathelicham": n})["grand_total"]
+
+
+def test_no_page_still_offers_the_presale_or_india_post():
+    for f in ("website/books.html", "website/drdivyam/books.html"):
+        page = open(f, encoding="utf-8").read().lower()
+        for gone in ("pre-book", "pre-publication", "₹100", "india post", "india_post", "ship_by"):
+            assert gone not in page, (f, gone)
+
+
+def test_staff_are_told_what_is_still_owed():
+    assert wb._due({"grand_total": "325.00", "amount_paid": "0"}) == 325
+    assert wb._due({"grand_total": "325.00", "amount_paid": "100.0"}) == 225   # a pre-booker
+
+
+def test_a_prebooker_who_part_paid_is_asked_for_the_balance_now(monkeypatch):
+    import book_bot
+    sent = []
+    order = {"source": "website", "status": "payment_review", "phone": "919847000000",
+             "items": {"aksharathelicham": 1}, "delivery_method": "courier"}
+    monkeypatch.setattr(book_bot._dbc, "get_book_order", lambda c: order)
+    monkeypatch.setattr(book_bot._dbc, "book_amount_paid", lambda c: 100.0)
+    monkeypatch.setattr(book_bot._dbc, "update_book_order", lambda *a, **k: True)
+    monkeypatch.setattr(book_bot, "_send_text", lambda p, m: sent.append((p, m)))
+    book_bot._after_payment_change("X")
+    text = next(m for p, m in sent if p == "919847000000")
+    assert "Balance ₹225" in text and "at purchase" not in text
 
 
 def test_an_order_that_cannot_be_saved_alerts_instead_of_vanishing(monkeypatch):
@@ -91,7 +129,6 @@ def test_an_order_that_cannot_be_saved_alerts_instead_of_vanishing(monkeypatch):
 def test_payment_ref_moves_the_order_to_review(monkeypatch):
     seen, row = _pay(monkeypatch, {"order_code": CODE, "payment_ref": "412345678901"})
     assert seen["status"] == 200
-    assert seen["booking"] == 300
     assert row["status"] == "payment_review"
     assert row["payment_ref"] == "412345678901"
     assert row["payment_mode"] == "upi"
@@ -178,12 +215,12 @@ def test_the_alert_goes_to_the_book_alert_number(monkeypatch):
                         lambda phone, summary, when, **k: sent.update(
                             phone=phone, summary=summary) or True)
     wb._alert_staff("XTR-20270101-AAAAAAAA",
-                    {"name": "Asha", "copies": 2, "ship_by": "courier"}, 200, "412345678901")
+                    {"name": "Asha", "copies": 2}, 600, "412345678901")
     assert sent["phone"] == wb.BOOK_ALERT_PHONE
-    assert "412345678901" in sent["summary"]
+    assert "412345678901" in sent["summary"] and "Rs 600 due" in sent["summary"]
 
 
-def test_prebooking_is_not_confirmed_until_paid_in_full(monkeypatch):
+def test_a_web_order_is_not_confirmed_until_paid_in_full(monkeypatch):
     import book_bot
     order = {"source": "website", "status": "partially_paid", "phone": "919847000000",
              "items": {"aksharathelicham": 1}, "delivery_method": "courier"}

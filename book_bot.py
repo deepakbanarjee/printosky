@@ -369,26 +369,6 @@ def _payment_caption(order: dict) -> str:
     )
 
 
-def _prebook_caption(order: dict, booking: float) -> str:
-    """Caption for a pre-publication booking: ask for the booking amount only.
-
-    _payment_caption quotes grand_total, which for a pre-booking is the full
-    price and would over-ask by a few hundred rupees. The balance is collected
-    at purchase, so only the booking is due now.
-    """
-    return (
-        f"💳 *₹{booking:.0f} അടയ്ക്കൂ* — ഈ UPI QR സ്കാൻ ചെയ്യൂ.\n"
-        f"Pay *₹{booking:.0f}* by scanning this UPI QR to book your copy.\n\n"
-        f"ഓർഡർ / Order: {order.get('order_code')}\n"
-        "ബാക്കി തുക പുസ്തകം വാങ്ങുമ്പോൾ അടച്ചാൽ മതി.\n"
-        "The balance, with delivery, is paid when you buy.\n\n"
-        "പണമടച്ച ശേഷം പേയ്മെന്റ് സ്ക്രീൻഷോട്ട് ഇവിടെ അയക്കൂ. 🙏\n"
-        "After paying, send a screenshot of the confirmation here.\n\n"
-        "💳 QR സ്കാൻ ചെയ്യാൻ പറ്റുന്നില്ലേ? *9072034907* എന്ന നമ്പറിലേക്ക് UPI അയക്കൂ.\n"
-        "Can't scan? Pay by UPI to *9072034907* (GPay / PhonePe)."
-    )
-
-
 def report(check: str, ok: bool, detail: str = "") -> None:
     """ops_watchdog.report, but it can never take a customer down with it.
 
@@ -430,9 +410,7 @@ def _send_qr(phone: str, order: dict, caption: str | None = None,
              amount: float | None = None) -> bool:
     """Send the payment QR for `order`, locked to `amount`.
 
-    `amount` is what is being asked for NOW, which for a pre-booking is the
-    booking and not the order total. It defaults to the grand total, which is
-    what every caller but the pre-booking path wants.
+    `amount` defaults to the grand total: orders are paid in full.
     """
     if amount is None:
         amount = _order_totals(order)["grand_total"]
@@ -2220,13 +2198,14 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
 
     _dbc.update_book_order(code, status="partially_paid" if paid > 0 else "awaiting_payment")
     if order.get("source") == "website":
-        # Pre-booking: the balance is due at purchase, so don't ask for it now.
+        # Full payment only, so a pre-booking's balance is due now as well.
         if cust:
             _send_text(cust,
                        f"⚠️ We couldn't verify your payment for *{code}*.\n{CONTACT_LINE}"
                        if rejected else
-                       f"✅ Booking received: ₹{paid:.0f} for *{code}*. "
-                       f"Balance ₹{balance:.0f} is payable at purchase.")
+                       f"✅ Received ₹{paid:.0f} for *{code}*. Balance ₹{balance:.0f}. "
+                       "Please pay the rest by UPI to *9072034907* (GPay / PhonePe) "
+                       "and send a screenshot here. 🙏")
     elif cust:
         _dbc.save_session(DB, cust, step="book_pay", needs_human=False)
         if rejected:
@@ -2689,7 +2668,7 @@ def confirm_book_order(order_code: str) -> dict:
         return {"ok": False, "error": "Order not found"}
     if order.get("status") == "confirmed":
         return {"ok": True, "already_confirmed": True, "order": order}
-    # A web pre-booking is not confirmed until the whole amount is in.
+    # A web order is not confirmed until the whole amount is in.
     if order.get("source") == "website" and (
             _dbc.book_amount_paid(order_code) < _order_totals(order)["grand_total"]):
         return {"ok": False, "error": "balance_due", "order": order}

@@ -1778,7 +1778,7 @@
           <option value="dispatched">Dispatched</option>
           <option value="delivered">Delivered</option>
           <option value="awaiting_payment">Awaiting payment</option>
-          <option value="partially_paid">Booked · balance due</option>
+          <option value="partially_paid">Part paid · balance due</option>
           <option value="collecting">In progress</option>
           <option value="cancelled">Cancelled</option>
           <option value="old">Older, no reply</option>
@@ -1844,14 +1844,13 @@
         <select id="wi-collected" style="padding:7px;border:1px solid #ccc;border-radius:6px" title="Who collected the payment — drives the Divya ledger">
           <option value="oxygen">Collected by: Oxygen</option>
           <option value="divya">Collected by: Divya teacher</option>
-          <option value="pending">Payment pending</option>
+          <option value="pending">Not paid yet: send the QR for the full amount</option>
         </select>
         <select id="wi-delivery" style="padding:7px;border:1px solid #ccc;border-radius:6px" title="Delivery method (ignored when handed over in-store)" onchange="updateWiPreview()">
           <option value="courier">Courier (weight-based)</option>
           <option value="xtraa_office">Office pickup (no courier)</option>
         </select>
         <label style="display:flex;gap:8px;align-items:center"><input id="wi-handed" type="checkbox" onchange="onWiHanded()"> Handed over now (in-store — no courier)</label>
-        <label style="display:flex;gap:8px;align-items:center" title="Phone enquiry for the new edition: books the copy at the pre-publication amount, balance due on purchase"><input id="wi-prebook" type="checkbox" onchange="onWiPrebook()"> Pre-booking — ₹100 per copy now, balance on purchase (Aksharathelicham only)</label>
       </div>
       <div id="wi-preview" style="display:none;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px 12px;font-size:.85rem;margin-top:4px"></div>
       <div id="wi-error" style="color:#dc2626;font-size:.8rem;margin-top:8px"></div>
@@ -6207,16 +6206,11 @@ function renderPayments(rows) {
     let body;
     const web = o.source === 'website';
     const ref = web ? `<div style="margin-top:2px">UPI ref: <strong>${String(o.payment_ref || '').replace(/[^A-Za-z0-9]/g,'')}</strong></div>` : '';
-    if (web && o.pending && o.pending.length) {
-      body = o.pending.map(p => `${ref}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-          <button class="ctrl-btn" style="background:#16a34a;color:#fff;border-color:#16a34a" onclick="verifyPayment(${p.payid},'part',${o.booking})">✅ Booking ₹${o.booking} received</button>
-          <button class="ctrl-btn" style="background:#dc2626;color:#fff;border-color:#dc2626" onclick="verifyPayment(${p.payid},'reject')">❌ Not received</button>
-        </div>`).join('');
-    } else if (web && o.status === 'partially_paid') {
+    if (web && !(o.pending && o.pending.length) && o.status === 'partially_paid') {
       body = `<div style="margin-top:8px"><button class="ctrl-btn" onclick="balanceReceived('${o.order_code}', ${o.balance})">✅ Balance ₹${o.balance} received</button></div>`;
     } else if (o.pending && o.pending.length) {
       // A screenshot to act on — one Full/Part/Not-received set per pending payment.
-      body = o.pending.map(p => `<div style="display:flex;gap:12px;margin-top:8px;border-top:1px dashed #e6c98a;padding-top:8px">
+      body = ref + o.pending.map(p => `<div style="display:flex;gap:12px;margin-top:8px;border-top:1px dashed #e6c98a;padding-top:8px">
         <div>${proofImg(p.proof_url)}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start">
           <button class="ctrl-btn" style="background:#16a34a;color:#fff;border-color:#16a34a" onclick="verifyPayment(${p.payid},'full')">✅ Full ₹${o.balance || 0}</button>
@@ -6245,19 +6239,16 @@ async function balanceReceived(code, balance) {
   } catch (e) { alert('Network error: ' + e.message); }
 }
 
-async function verifyPayment(payid, kind, preset) {
+async function verifyPayment(payid, kind) {
   let amount = null;
-  if (preset) {
-    if (!confirm(`Confirm ₹${preset} booking amount is in the bank?`)) return;
-    amount = preset;
-  } else if (kind === 'part') {
+  if (kind === 'part') {
     const a = prompt('Part payment — how much was actually paid (₹)?', '');
     if (a === null) return;
     amount = parseFloat(a);
     if (!(amount > 0)) { alert('Enter an amount greater than 0.'); return; }
   } else if (kind === 'reject') {
     if (!confirm('Mark this payment as NOT received?\n\nThe customer will be asked to re-send a valid screenshot.')) return;
-  } else if (!preset) {
+  } else {
     if (!confirm('Confirm this screenshot as FULL payment of the balance?')) return;
   }
   try {
@@ -6390,7 +6381,7 @@ function _bookAge(hours) {
 
 function _bookItemsSummary(items) {
   if (!items) return '—';
-  const names = { india_post: 'By India Post', aksharathelicham: 'Aksharathelicham', malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
+  const names = { aksharathelicham: 'Aksharathelicham', malayalam: 'Malayalam', hindi: 'Hindi', english: 'English' };
   const parts = Object.entries(items)
     .filter(([, q]) => q > 0)
     .map(([k, q]) => `${names[k] || k} × ${q}`);
@@ -6442,7 +6433,7 @@ function renderBookOrders(rows, emptyText) {
       : o.source === 'walk_in'
       ? `<span style="background:#eef2ff;color:#3730a3;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WALK-IN</span>`
       : o.source === 'website'
-      ? `<span style="background:#dcfce7;color:#166534;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WEB PRE-BOOKING</span>`
+      ? `<span style="background:#dcfce7;color:#166534;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WEBSITE</span>`
       : o.source === 'whatsapp'
       ? `<span style="background:#e0f2fe;color:#075985;border-radius:6px;padding:1px 6px;font-size:.62rem;margin-left:6px;vertical-align:middle">WHATSAPP</span>`
       : o.source === 'divya'
@@ -6917,22 +6908,6 @@ function onWiHanded() {
   updateWiPreview();
 }
 
-function onWiPrebook() {
-  // A pre-booking is money NOT yet received: it cannot be handed over, and it
-  // cannot be "collected by" anyone, so those controls are forced and greyed
-  // rather than left to say something the ledger would then believe.
-  var pre = document.getElementById('wi-prebook').checked;
-  var handed = document.getElementById('wi-handed');
-  var collected = document.getElementById('wi-collected');
-  var payment = document.getElementById('wi-payment');
-  if (pre) { handed.checked = false; collected.value = 'pending'; }
-  [handed, collected, payment].forEach(function (el) {
-    el.disabled = pre;
-    el.style.opacity = pre ? '0.5' : '1';
-  });
-  onWiHanded();
-}
-
 function closeWalkInForm() { document.getElementById('walkin-modal').style.display = 'none'; }
 
 // ── read an order out of a chat screenshot ──────────────────────────────────
@@ -7114,10 +7089,8 @@ async function submitWalkIn() {
   if (!name) { err.textContent = 'Customer name is required.'; return; }
   if (phone.replace(/\D/g, '').length < 10) { err.textContent = 'A valid phone number (at least 10 digits) is required.'; return; }
   const handed = document.getElementById('wi-handed').checked;
-  const prebook = document.getElementById('wi-prebook').checked;
   const address = document.getElementById('wi-address').value.trim();
   if (!handed && !address) { err.textContent = 'A delivery address (with PIN) is required unless the books are handed over now.'; return; }
-  if (prebook && !items.aksharathelicham) { err.textContent = 'Pre-booking applies to Aksharathelicham only — set its quantity.'; return; }
   err.textContent = 'Creating…';
   try {
     const r = await fetch(`${ACAD_API}/admin/book-orders/create`, {
@@ -7129,17 +7102,16 @@ async function submitWalkIn() {
         phone,
         address,
         payment_mode: document.getElementById('wi-payment').value,
-        payment_collected_by: prebook ? 'pending' : document.getElementById('wi-collected').value,
+        payment_collected_by: document.getElementById('wi-collected').value,
         delivery_method: document.getElementById('wi-delivery').value,
         handed_over: handed,
-        prebook,
       })
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.ok) { err.textContent = `Failed: ${data.error || ('HTTP ' + r.status)}`; return; }
     closeWalkInForm();
-    alert(data.booking
-      ? `Pre-booking ${data.order_code} created — ₹${data.booking} due now, ₹${data.grand_total} total. Payment QR sent to the customer.`
+    alert(data.unpaid
+      ? `Order ${data.order_code} created, not paid yet. The customer is being sent the QR for ₹${data.grand_total}.`
       : `Order ${data.order_code} created — ₹${data.grand_total}.`);
     loadBookOrders();
   } catch (e) { err.textContent = `Network error: ${e.message}`; }

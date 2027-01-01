@@ -189,12 +189,10 @@ def test_courier_alternates_75_and_25_per_copy():
 
 
 @pytest.mark.unit
-def test_courier_india_post_premium_is_never_discounted():
-    """The premium is added after the discount, as it always was."""
-    ak = "aksharathelicham"
-    plain = bc.courier_charge({ak: 12})                              # 5% tier
-    posted = bc.courier_charge({ak: 12, bc.INDIA_POST_KEY: 1})
-    assert posted == plain + bc.INDIA_POST_PREMIUM
+def test_there_is_one_courier_rate_for_everyone():
+    """The India Post option and its premium ended with the pre-sale."""
+    assert not hasattr(bc, "INDIA_POST_PREMIUM") and not hasattr(bc, "PREBOOK_AMOUNT")
+    assert bc.courier_charge({"aksharathelicham": 1}) == 75
 
 
 @pytest.mark.unit
