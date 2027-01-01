@@ -851,8 +851,13 @@ def _handle_admin_mark_paid(h, body) -> None:
 
 def _handle_admin_book_order_create(h, body) -> None:
     """POST /admin/book-orders/create — staff create a walk-in / in-store order.
-    Body: {items:{malayalam,hindi,english}, name, phone, address, payment_mode, handed_over}.
+    Body: {items:{aksharathelicham,malayalam,hindi,english}, name, phone, address,
+    payment_mode, handed_over, prebook}.
     handed_over=true → no courier, status 'delivered'. Else → courier added, status 'confirmed'.
+    prebook=true → pre-publication booking: status 'awaiting_payment', payment
+    pending, only the ₹PREBOOK_AMOUNT-per-copy booking due now. Used for phone
+    enquiries entered by hand, where no money has arrived yet — 'confirmed'
+    would claim it had.
     """
     if not _auth_admin_pw(_admin_pw_from_request(h)):
         _json_response(h, 403, {"error": "Unauthorized"})
@@ -878,6 +883,7 @@ def _handle_admin_book_order_create(h, body) -> None:
     address      = (data.get("address") or "").strip() or None
     payment_mode = (data.get("payment_mode") or "cash").strip().lower()
     handed_over  = bool(data.get("handed_over"))
+    prebook      = bool(data.get("prebook"))
     payment_collected_by = (data.get("payment_collected_by") or "oxygen").strip().lower()
     if payment_collected_by not in ("oxygen", "divya", "pending"):
         payment_collected_by = "oxygen"
@@ -895,6 +901,16 @@ def _handle_admin_book_order_create(h, body) -> None:
     if not handed_over and not address:
         _json_response(h, 400, {"error": "A delivery address is required unless the order is handed over"})
         return
+    if prebook and handed_over:
+        _json_response(h, 400, {"error": "A pre-booking cannot also be handed over now"})
+        return
+    if prebook and not items.get("aksharathelicham"):
+        _json_response(h, 400, {"error": "Pre-booking applies to Aksharathelicham only"})
+        return
+    if prebook:
+        # No money has arrived for a pre-booking, so it cannot be collected by
+        # anyone yet: the ledger must not show it against Oxygen or Divya.
+        payment_collected_by = "pending"
     try:
         import book_catalog as bc
         from db_cloud import create_walk_in_order
@@ -907,7 +923,12 @@ def _handle_admin_book_order_create(h, body) -> None:
         commission  = bc.commission_for(items)
         pradeep_commission = bc.pradeep_commission_for(items)
         code        = f"XTR-{datetime.now().strftime('%Y%m%d')}-{os.urandom(4).hex().upper()}"
-        status      = "delivered" if handed_over else "confirmed"
+        if prebook:
+            status = "awaiting_payment"
+        else:
+            status = "delivered" if handed_over else "confirmed"
+        # grand_total stays the full amount owed; only the booking is due now.
+        booking = bc.PREBOOK_AMOUNT * int(items.get("aksharathelicham") or 0) if prebook else 0
         row = create_walk_in_order(code, name, phone, address, items,
                                    books_total, courier, grand, payment_mode, status,
                                    commission=commission,
@@ -917,12 +938,17 @@ def _handle_admin_book_order_create(h, body) -> None:
         if not row:
             _json_response(h, 500, {"error": "Could not create order"})
             return
-        _json_response(h, 200, {"ok": True, "order_code": code, "grand_total": grand})
-        # Send payment QR via WhatsApp when payment is still pending.
+        out = {"ok": True, "order_code": code, "grand_total": grand}
+        if prebook:
+            out["booking"] = booking
+        _json_response(h, 200, out)
+        # Send payment QR via WhatsApp when payment is still pending. A
+        # pre-booking asks for the booking amount, not the full total.
         if not handed_over and payment_collected_by == "pending":
             try:
                 import book_bot
-                book_bot._send_qr(phone, row)
+                caption = book_bot._prebook_caption(row, booking) if prebook else None
+                book_bot._send_qr(phone, row, caption)
             except Exception as qr_exc:
                 logger.warning("walk-in QR send failed for %s: %s", code, qr_exc)
     except Exception as exc:

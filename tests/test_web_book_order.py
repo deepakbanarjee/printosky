@@ -157,6 +157,32 @@ def test_orders_getting_through_keep_the_check_healthy(monkeypatch):
     assert told[-1] is True
 
 
+def test_the_alert_does_not_borrow_anus_verifier_number(monkeypatch):
+    """VERIFIER_PHONE is also the authorisation gate in
+    book_bot.handle_verifier_reply: a message from that number is trusted to
+    confirm payments, cancel orders and mark them delivered. The web-book alert
+    must therefore have its own recipient, or repointing the alert would hand
+    those powers over and strip them from Anu."""
+    import book_bot
+    assert wb.BOOK_ALERT_PHONE == "919446903907"
+    assert wb.BOOK_ALERT_PHONE != book_bot.VERIFIER_PHONE
+    # 919495706405 is the WABA sender and cannot be messaged from itself.
+    assert wb.BOOK_ALERT_PHONE != "919495706405"
+
+
+def test_the_alert_goes_to_the_book_alert_number(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(wb, "report", lambda *a, **k: None)
+    import whatsapp_notify
+    monkeypatch.setattr(whatsapp_notify, "send_ops_alert",
+                        lambda phone, summary, when, **k: sent.update(
+                            phone=phone, summary=summary) or True)
+    wb._alert_staff("XTR-20270101-AAAAAAAA",
+                    {"name": "Asha", "copies": 2, "ship_by": "courier"}, 200, "412345678901")
+    assert sent["phone"] == wb.BOOK_ALERT_PHONE
+    assert "412345678901" in sent["summary"]
+
+
 def test_prebooking_is_not_confirmed_until_paid_in_full(monkeypatch):
     import book_bot
     order = {"source": "website", "status": "partially_paid", "phone": "919847000000",

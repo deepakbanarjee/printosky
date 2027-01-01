@@ -31,6 +31,14 @@ logger = logging.getLogger("printosky.webbook")
 
 ITEM = "aksharathelicham"
 MAX_COPIES = 20
+
+# Where a new web pre-booking is announced. Deliberately NOT book_bot's
+# VERIFIER_PHONE: that constant is also the authorisation gate in
+# handle_verifier_reply(), so repointing it would hand Anu's Confirm/Reject,
+# cancel-order and mark-delivered powers to whoever it names and strip them
+# from her. This is an announcement only, and 919495706405 cannot be used —
+# it is the WABA sender and cannot be sent a message from itself.
+BOOK_ALERT_PHONE = os.environ.get("BOOK_ALERT_PHONE", "919446903907")
 _WINDOW_SEC, _MAX_PER_WINDOW = 900, 5
 _hits: dict[str, list[float]] = {}
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -136,10 +144,9 @@ def validate(data: dict) -> tuple[dict, str, str]:
 
 def _alert_staff(code: str, order: dict, booking: int, ref: str) -> None:
     try:
-        from book_bot import VERIFIER_PHONE
         from whatsapp_notify import send_ops_alert
         sent = send_ops_alert(
-            VERIFIER_PHONE,
+            BOOK_ALERT_PHONE,
             f"New pre-booking {code}: {order.get('name')}, {order.get('copies')} copy, "
             f"by {str(order.get('ship_by') or '').replace('_', ' ')}, Rs {booking}, "
             f"UPI ref {ref}. Check the payment in admin.",
