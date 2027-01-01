@@ -104,12 +104,17 @@ def build_intent(order_code: str, amount: float, *,
     return "upi://pay?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in params)
 
 
-def build_qr_png(intent: str, *, scale: int = 8, border: int = 3) -> bytes:
+def build_qr_png(intent: str, *, scale: int = 8, border: int = 4) -> bytes:
     """Render an intent as a PNG.
 
     Error correction 'm' (~15%): a payment QR is scanned off a phone screen or
     a printed slip, not a scuffed carton, and a denser code is harder for an
     older camera to lock onto.
+
+    border=4 is the quiet zone the QR spec requires, and it is not decorative:
+    at 3 the symbol still *looks* right and still renders, but decoders that
+    hold to the spec fail to find it at all. Verified here — OpenCV reads the
+    4-module version and cannot even locate the finder patterns at 3.
     """
     import segno                      # imported here: only the QR path needs it
     buf = io.BytesIO()
@@ -117,7 +122,7 @@ def build_qr_png(intent: str, *, scale: int = 8, border: int = 3) -> bytes:
     return buf.getvalue()
 
 
-def qr_data_uri(intent: str, *, scale: int = 8, border: int = 3) -> str:
+def qr_data_uri(intent: str, *, scale: int = 8, border: int = 4) -> str:
     """The same PNG as a `data:` URI, for embedding straight into a page."""
     import base64
     return "data:image/png;base64," + base64.b64encode(

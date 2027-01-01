@@ -6805,7 +6805,20 @@ function onWiPrebook() {
 
 function closeWalkInForm() { document.getElementById('walkin-modal').style.display = 'none'; }
 
-// Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync with backend constants.
+// Python's round() breaks a .5 tie to the EVEN number; JavaScript's Math.round
+// breaks it upward. The server is authoritative, so the preview has to round
+// its way or the two disagree by a rupee on exact halves — 12 books at 5 kg
+// reaches one (550 * 0.95 = 522.5: Python charges 522, Math.round says 523).
+function _roundHalfEven(x) {
+  const f = Math.floor(x), diff = x - f;
+  if (diff > 0.5) { return f + 1; }
+  if (diff < 0.5) { return f; }
+  return (f % 2 === 0) ? f : f + 1;
+}
+
+// Mirror of book_catalog.py courier_charge() + compute_totals() — kept in sync
+// with backend constants, and pinned by tests/test_admin_courier_mirror.py,
+// which runs this very function against the Python for every cart.
 function _calcBookOrder(ml, hi, en, delivery, ak) {
   ak = Math.max(0, parseInt(ak) || 0);
   ml = Math.max(0, parseInt(ml) || 0);
@@ -6813,16 +6826,30 @@ function _calcBookOrder(ml, hi, en, delivery, ak) {
   en = Math.max(0, parseInt(en) || 0);
   const total = ak + ml + hi + en;
   if (!total) return null;
-  // Set pricing: all three books at same quantity
-  const booksTotal = ak * 250 + ((ml && hi && en && ml === hi && hi === en)
-    ? 549 * ml
-    : ml * 200 + hi * 150 + en * 200);
-  const weight = ak * 500 + ml * 500 + hi * 250 + en * 500;
+  // Set pricing mirrors book_catalog._complete_set_count: as many complete
+  // sets of the three older titles as the cart holds, then the remainder at
+  // individual prices. Requiring the three quantities to be EQUAL (what this
+  // used to do) priced {ml:1, hi:1, en:2} as three singles, which disagreed
+  // with the server. The set offer is withdrawn, but historical orders are
+  // still re-priced here.
+  // ...and only when the cart is exactly those three titles. _complete_set_count
+  // compares the cart's keys against SET_KEYS, so a cart that also holds
+  // Aksharathelicham is not a set at all.
+  const sets = (!ak && ml && hi && en) ? Math.min(ml, hi, en) : 0;
+  const booksTotal = ak * 250 + sets * 549
+    + (ml - sets) * 200 + (hi - sets) * 150 + (en - sets) * 200;
+  const weight = ak * 450 + ml * 500 + hi * 250 + en * 500;
   let courier = 0;
   if (delivery !== 'xtraa_office') {
-    const extraSlabs = Math.ceil(Math.max(0, weight - 1000) / 500);
-    courier = 75 + extraSlabs * 40;
-    if (total >= 5) courier = Math.round(courier * (1 - 0.07));
+    // 2027-01-01 rate: the courier bills by 1 kg bracket. A book that opens a
+    // new bracket costs a full 75; one riding along inside a bracket already
+    // paid for costs 25. Then the bulk discount, on the courier only.
+    const brackets = Math.max(1, Math.ceil(weight / 1000));
+    const riders = Math.max(0, total - brackets);
+    courier = brackets * 75 + riders * 25;
+    if (weight >= 10000) { courier = courier * (1 - 0.075); }
+    else if (weight >= 5000) { courier = courier * (1 - 0.05); }
+    courier = _roundHalfEven(courier);
   }
   return { booksTotal, courier, grandTotal: booksTotal + courier, weight };
 }

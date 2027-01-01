@@ -138,6 +138,37 @@ def test_qr_png_is_a_real_png():
 
 
 @pytest.mark.unit
+def test_qr_keeps_the_four_module_quiet_zone_the_spec_requires():
+    """Not decorative. At a 3-module border the symbol still renders and still
+    looks right, but decoders that hold to the spec cannot locate the finder
+    patterns at all \u2014 the QR simply never scans. Caught exactly that way.
+    """
+    import inspect
+    sig = inspect.signature(ui.build_qr_png)
+    assert sig.parameters["border"].default >= 4
+    assert inspect.signature(ui.qr_data_uri).parameters["border"].default >= 4
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("code,amount", [
+    ("XTR-20270101-ABCD1234", 200),
+    ("XTR-20270101-F6BA4733", 325),
+    ("OSP-20270101-0001",     1431.35),
+])
+def test_a_decoder_reads_back_exactly_what_was_encoded(code, amount):
+    """The one claim the whole feature rests on: what the camera reads is the
+    amount and the order we asked for. Skipped where no decoder is installed \u2014
+    CI has none, so this is a local and pre-merge check, not a gate."""
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    intent = ui.build_intent(code, amount)
+    img = cv2.imdecode(np.frombuffer(ui.build_qr_png(intent), np.uint8),
+                       cv2.IMREAD_GRAYSCALE)
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+    assert decoded == intent
+
+
+@pytest.mark.unit
 def test_qr_decodes_back_to_the_intent_it_was_built_from():
     """The whole chain is only worth anything if what the camera reads is what
     we encoded — amount and reference included."""
@@ -148,7 +179,7 @@ def test_qr_decodes_back_to_the_intent_it_was_built_from():
     assert segno.make(intent, error="m").save is not None
     import io
     buf = io.BytesIO()
-    segno.make(intent, error="m").save(buf, kind="png", scale=8, border=3)
+    segno.make(intent, error="m").save(buf, kind="png", scale=8, border=4)
     assert buf.getvalue() == ui.build_qr_png(intent)
 
 
