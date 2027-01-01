@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import logging
 
+from customer_contact import HANDOFF_TEXT
+
 logger = logging.getLogger(__name__)
 
 # Short acknowledgements / option inputs that should NOT fetch a human.
@@ -47,8 +49,7 @@ _HANDOFF_NOOP = {
     "ഹലോ", "ഹായ്", "നമസ്കാരം",
 }
 
-_ACK = ("🙏 Thanks for your message — a team member will reply to you shortly. "
-        "You can keep typing in the meantime.")
+_ACK = HANDOFF_TEXT
 
 
 def fmt_phone(phone: str) -> str:
@@ -126,3 +127,33 @@ def hand_off_to_human(phone: str, text: str, why: str,
         )
         if not ok:
             raise RuntimeError("send_staff_alert returned False")
+
+
+def bot_is_stuck(turn) -> None:
+    """The bot's only answer was the one it gave last time. Never raises.
+
+    Called by repeat_guard.customer_turn when a reply was held back as a repeat
+    and nothing else was said. "hi" or "ok" needs nothing more: the answer is
+    the message just above. Anything else means the bot did not understand, so
+    the customer gets the Printosky number and staff are told, once. The bot is
+    not parked: an order in progress can still be finished.
+    """
+    from ops_watchdog import guard
+
+    text = (turn.text or "").strip()
+    if not text or text.lower() in _HANDOFF_NOOP:
+        return
+    with guard("handoff.stuck", f"could not hand {turn.phone} to a person",
+               reraise=False):
+        from whatsapp_notify import _send, send_staff_alert
+        delivered = _send(turn.phone, HANDOFF_TEXT)
+        if delivered and not turn.sent:
+            return          # they already have the number; staff already know
+        mark_needs_human(turn.phone)
+        if not send_staff_alert(
+                f"🤖→🧑 Bot would only have repeated itself — "
+                f"{fmt_phone(turn.phone)}: \"{text[:80]}\". "
+                "Open Conversations → 'Needs human'."):
+            raise RuntimeError("send_staff_alert returned False")
+        if not delivered:
+            raise RuntimeError("could not send the customer the Printosky number")

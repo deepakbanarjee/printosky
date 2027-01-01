@@ -21,6 +21,8 @@ import logging
 import urllib.request
 import requests as _requests
 
+from customer_contact import CONTACT_LINE
+
 logger = logging.getLogger("whatsapp_notify")
 
 # ── Meta Cloud API config ──────────────────────────────────────────────────────
@@ -68,7 +70,7 @@ def _send_meta(phone: str, message: str) -> bool:
                 logger.info(f"Meta sent to {digits}")
                 try:
                     from db_cloud import log_message
-                    log_message(digits, "outbound", message[:500], message_type="text")
+                    log_message(digits, "outbound", message, message_type="text")
                 except Exception:
                     pass
                 return True
@@ -81,8 +83,18 @@ def _send_meta(phone: str, message: str) -> bool:
 
 
 def _send(phone: str, message: str) -> bool:
-    """Send a WhatsApp message (routes to Meta Cloud API)."""
-    return _send_meta(phone, message)
+    """Send a WhatsApp message (routes to Meta Cloud API).
+
+    Returns True without sending if the customer already has this exact message
+    (see repeat_guard).
+    """
+    import repeat_guard
+    ticket = repeat_guard.before_send(phone, message)
+    if ticket is None:
+        return True
+    ok = _send_meta(phone, message)
+    repeat_guard.after_send(ticket, ok)
+    return ok
 
 
 def _normalise_phone(phone: str) -> str:
@@ -93,6 +105,17 @@ def _normalise_phone(phone: str) -> str:
 
 
 def _post_interactive(phone: str, interactive: dict, log_text: str) -> bool:
+    """Send buttons or a list, unless the customer already has this message."""
+    import repeat_guard
+    ticket = repeat_guard.before_send(phone, log_text)
+    if ticket is None:
+        return True
+    ok = _post_interactive_raw(phone, interactive, log_text)
+    repeat_guard.after_send(ticket, ok)
+    return ok
+
+
+def _post_interactive_raw(phone: str, interactive: dict, log_text: str) -> bool:
     """POST a type=interactive message (buttons or list) via Meta Cloud API."""
     if not phone or not META_PHONE_ID or not META_TOKEN:
         if not META_PHONE_ID or not META_TOKEN:
@@ -118,7 +141,7 @@ def _post_interactive(phone: str, interactive: dict, log_text: str) -> bool:
             if r.status == 200:
                 try:
                     from db_cloud import log_message
-                    log_message(digits, "outbound", log_text[:500], message_type="text")
+                    log_message(digits, "outbound", log_text, message_type="text")
                 except Exception:
                     pass
                 return True
@@ -229,7 +252,7 @@ def send_payment_link(sender: str, job_id: str, amount: float,
         f"{desc_line}"
         f"💵 Amount: *₹{amount:.2f}*\n\n"
         f"🔗 Pay securely here:\n{pay_url}\n\n"
-        f"_Reply PAID or call {STORE_PHONE} after payment._\n\n"
+        f"_Reply PAID after payment._\n{CONTACT_LINE}\n\n"
         "— Printosky 🖨️"
     )
     return _send(sender, msg)
@@ -477,7 +500,11 @@ def send_file(phone: str, data: bytes, mime_type: str,
         upload_resp = _meta_upload_media(data, mime_type, filename)
         media_id = upload_resp["id"]
         msg_type = _mime_to_wa_type(mime_type)
-        return _send_meta_media(phone, media_id, msg_type, caption, filename)
+        ok = _send_meta_media(phone, media_id, msg_type, caption, filename)
+        if ok:
+            import repeat_guard
+            repeat_guard.mark_sent(phone)
+        return ok
     except Exception as exc:
         logger.error("send_file failed for %s: %s", phone, exc)
         return False

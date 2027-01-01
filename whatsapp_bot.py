@@ -27,6 +27,8 @@ import json
 import os
 from datetime import datetime
 
+from customer_contact import CONTACT_LINE, HANDOFF_TEXT
+
 logger = logging.getLogger("whatsapp_bot")
 
 DB_PATH = os.environ.get("PRINTOSKY_DB", r"C:\Printosky\Data\jobs.db")
@@ -205,7 +207,7 @@ def msg_other_size(job_id: str):
         f"📋 Job ID: `{job_id}`\n\n"
         f"Your file has been received. Since you need a non-standard size, "
         f"our staff will review and send you a quote shortly.\n\n"
-        f"📞 Questions? Call 80896 99436"
+        f"{CONTACT_LINE}"
     )
 
 # ── Batch message builders ────────────────────────────────────────────────────
@@ -541,7 +543,7 @@ def _send_batch_summary(phone: str, delivery: bool, db_path: str) -> list:
             f"📋 *Your order has been noted!*\n\n"
             f"Some items require binding quotes. "
             f"Our staff will review and send your payment link shortly.\n\n"
-            f"📞 Call 80896 99436 if urgent"
+            f"{CONTACT_LINE}"
         ]
 
     # Create one Razorpay link for the whole batch
@@ -559,7 +561,7 @@ def _send_batch_summary(phone: str, delivery: bool, db_path: str) -> list:
         logger.error(f"Payment link failed for batch {batch_id}: {pay['error']}")
         return [
             f"📋 *Your order is confirmed!*\n\n"
-            f"Our staff will send your payment link shortly. 🙏"
+            f"Our staff will send your payment link shortly. 🙏\n{CONTACT_LINE}"
         ]
 
     pay_url  = pay["url"]
@@ -652,7 +654,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
         prev_step = (session or {}).get("step", "")
         save_session(db_path, phone, step="staff_hold", prev_step=prev_step)
         return [
-            "Our staff will contact you shortly. Please wait.",
+            HANDOFF_TEXT,
             ("STAFF_QUOTE", f"[HOLD] Customer {phone} requested a staff agent. "
              f"Reply via WhatsApp Business Suite. To resume bot: POST /staff/resume "
              f"{{\"phone\":\"{phone}\"}}", phone, 0)
@@ -839,7 +841,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
             fin_label = FINISHING_RATES.get(session["finishing"], {}).get("label", "")
             return [
                 f"📋 *{s_jobid}* — file received but page count could not be read automatically.\n"
-                f"Staff will review and send a quote shortly.\n\n"
+                f"Staff will review and send a quote shortly.\n{CONTACT_LINE}\n\n"
                 f"Finishing requested: {fin_label}\n"
                 f"Delivery: {'Yes (+₹30)' if delivery else 'Pickup (free)'}"
             ]
@@ -863,7 +865,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
                         return [
                             f"📋 *{s_jobid}* — your order is noted!\n\n"
                             f"Your file has mixed colour pages. Our staff will review and send you a quote shortly.\n\n"
-                            f"📞 80896 99436",
+                            f"{CONTACT_LINE}",
                             ("STAFF_MIXED_TIMEOUT", s_jobid, session)
                         ]
                     if not scan.get("total_pages"):
@@ -904,7 +906,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
                 return [
                     f"📋 *{s_jobid}* — your order is noted!\n\n"
                     f"Our staff will review your file and send a quote shortly.\n\n"
-                    f"📞 80896 99436",
+                    f"{CONTACT_LINE}",
                     ("STAFF_MIXED_TIMEOUT", s_jobid, session)
                 ]
         else:
@@ -927,7 +929,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
                 f"📋 *Job received: {s_jobid}*\n\n"
                 f"Print cost: ₹{result['print_cost']:.2f}\n"
                 f"Binding: {result['finishing_label']} — our staff will confirm the cost shortly.\n\n"
-                f"We'll send your payment link once the quote is ready! 🙏"
+                f"We'll send your payment link once the quote is ready! 🙏\n{CONTACT_LINE}"
             )
             return [customer_msg, ("STAFF_QUOTE", staff_msg, s_jobid, result["print_cost"])]
 
@@ -944,7 +946,7 @@ def handle_message(phone: str, text: str, job_id: str, page_count: int,
             return [
                 f"📋 *{s_jobid}* — your order is confirmed!\n\n"
                 f"{result['breakdown']}\n\n"
-                f"Our staff will send your payment link shortly. 🙏"
+                f"Our staff will send your payment link shortly. 🙏\n{CONTACT_LINE}"
             ]
 
         return [msg_payment_link(s_jobid, result["breakdown"], pay["url"])]

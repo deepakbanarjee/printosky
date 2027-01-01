@@ -23,6 +23,8 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
+from customer_contact import CONTACT_LINE
+
 # Ensure stdout can handle Unicode/emoji on Windows
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -113,7 +115,7 @@ def _handle_timeout(session: dict, db_path: str):
             f"📋 Job ID: `{job_id}`\n"
             f"📄 File: {filename}\n\n"
             f"We noticed you didn't complete your order details.\n"
-            f"Reply here to continue, or call us at *9446903907*.\n\n"
+            f"Reply here to continue.\n{CONTACT_LINE}\n\n"
             f"_— Printosky / Oxygen Globally_ 🖨️"
         )
         _send(phone, customer_msg)

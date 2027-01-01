@@ -178,7 +178,9 @@ def dispatch_job(
         # Lazy import: avoid pulling whatsapp_notify at module load time
         # so a missing module here cannot break callers of store_dispatch.
         from whatsapp_notify import _send
-        return bool(_send(dispatch_to, body))
+        from repeat_guard import repeats_ok
+        with repeats_ok():          # a partner store, not a customer
+            return bool(_send(dispatch_to, body))
     except Exception as e:
         logger.error("dispatch_job: send failed for %s: %s",
                      job_row.get("job_id"), e)

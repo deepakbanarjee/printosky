@@ -108,7 +108,7 @@ class TestHandleHelpRequest:
         send_mock.assert_called_once()
         ack_phone, ack_text = send_mock.call_args.args[0], send_mock.call_args.args[1]
         assert ack_phone == sender
-        assert "alert" in ack_text.lower()
+        assert "94469 03907" in ack_text and "9 am to 5 pm" in ack_text
 
     def test_alert_failure_does_not_block_customer_ack(self) -> None:
         """If staff alert fails, the customer should still get an ack."""

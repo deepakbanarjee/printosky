@@ -32,7 +32,7 @@ logger = logging.getLogger("printosky.webbook")
 ITEM = "aksharathelicham"
 MAX_COPIES = 20
 
-# Where a new web pre-booking is announced. Deliberately NOT book_bot's
+# Where a new web order is announced. Deliberately NOT book_bot's
 # VERIFIER_PHONE: that constant is also the authorisation gate in
 # handle_verifier_reply(), so repointing it would hand Anu's Confirm/Reject,
 # cancel-order and mark-delivered powers to whoever it names and strip them
@@ -121,7 +121,6 @@ def validate(data: dict) -> tuple[dict, str, str]:
         phone = phone[2:]
     address = str(data.get("address") or "").strip()[:400]
     pincode = str(data.get("pincode") or "").strip()
-    ship_by = data.get("ship_by")
     try:
         copies = int(data.get("copies"))
     except (TypeError, ValueError):
@@ -136,19 +135,17 @@ def validate(data: dict) -> tuple[dict, str, str]:
         return {}, "Please enter a 6-digit PIN code.", "pincode"
     if not 1 <= copies <= MAX_COPIES:
         return {}, f"Copies must be between 1 and {MAX_COPIES}.", "copies"
-    if ship_by not in ("courier", "india_post"):
-        return {}, "Please choose India Post or courier.", "ship_by"
-    return {"ship_by": ship_by, "name": name, "phone": phone,
+    return {"name": name, "phone": phone,
             "address": f"{address}, PIN {pincode}", "copies": copies}, "", ""
 
 
-def _alert_staff(code: str, order: dict, booking: int, ref: str) -> None:
+def _alert_staff(code: str, order: dict, due: float, ref: str) -> None:
     try:
         from whatsapp_notify import send_ops_alert
         sent = send_ops_alert(
             BOOK_ALERT_PHONE,
-            f"New pre-booking {code}: {order.get('name')}, {order.get('copies')} copy, "
-            f"by {str(order.get('ship_by') or '').replace('_', ' ')}, Rs {booking}, "
+            f"New book order {code}: {order.get('name')}, {order.get('copies')} copy, "
+            f"Rs {due:.0f} due, "
             # A screenshot has no reference to quote, so say what arrived
             # instead of printing "UPI ref screenshot".
             + (f"payment screenshot attached. Check it in admin."
@@ -163,6 +160,12 @@ def _alert_staff(code: str, order: dict, booking: int, ref: str) -> None:
     except Exception as exc:
         report("webbook.staff_alert", False,
                f"book payment alert for {code} failed: {type(exc).__name__}: {exc}")
+
+
+def _due(order: dict) -> float:
+    """What is still owed on an order. A pre-booking may have paid part of it."""
+    return max(0.0, float(order.get("grand_total") or 0)
+               - float(order.get("amount_paid") or 0))
 
 
 def _body(h, body: bytes):
@@ -232,7 +235,7 @@ def _handle_web_book_proof(h, body: bytes) -> None:
         return
     code = str(data.get("order_code") or "").strip().upper()
     if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
-        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        _refuse(h, 400, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "order_code")
         return
     mime = _PROOF_MIME.get(str(data.get("mime_type") or "").strip().lower())
     if not mime:
@@ -258,7 +261,7 @@ def _handle_web_book_proof(h, body: bytes) -> None:
 
     order = db_cloud.get_book_order(code) or {}
     if not order or order.get("source") != "website":
-        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+        _refuse(h, 404, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "order_code", code)
         return
 
@@ -280,10 +283,8 @@ def _handle_web_book_proof(h, body: bytes) -> None:
                                payment_proof_url=url)
     note_outcome("ok")
     copies = int((order.get("items") or {}).get(ITEM) or 0)
-    _alert_staff(code, {"name": order.get("name"), "copies": copies,
-                        "ship_by": "india post"
-                        if (order.get("items") or {}).get(bc.INDIA_POST_KEY) else "courier"},
-                 bc.PREBOOK_AMOUNT * copies, "screenshot")
+    _alert_staff(code, {"name": order.get("name"), "copies": copies},
+                 _due(order), "screenshot")
     _json_response(h, 200, {"ok": True, "order_code": code})
 
 
@@ -303,8 +304,6 @@ def _handle_web_book_order(h, body: bytes) -> None:
         return
 
     items = {ITEM: order["copies"]}
-    if order["ship_by"] == "india_post":
-        items[bc.INDIA_POST_KEY] = 1
     terms = bc.divya_order_terms(order["phone"], items)
     code = f"XTR-{datetime.now(_IST):%Y%m%d}-{os.urandom(4).hex().upper()}"
     saved = bool(db_cloud.create_book_order(code, "91" + order["phone"], order["name"],
@@ -317,15 +316,16 @@ def _handle_web_book_order(h, body: bytes) -> None:
         report("webbook.save", False,
                f"a book order from {order['name']} ({order['phone']}) could not be "
                f"saved — they are on the website with no order. Call them.")
-        _refuse(h, 500, "We could not save your order. Please call 94469 03907.", "save", code)
+        _refuse(h, 500, "We could not save your order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "save", code)
         return
     report("webbook.save", True, "book orders are saving")
     note_outcome("ok")
     logger.info("web book order %s opened for %s copies, awaiting payment",
                 code, order["copies"])
-    booking = bc.PREBOOK_AMOUNT * order["copies"]
-    _json_response(h, 200, {"ok": True, "order_code": code, "booking": booking,
-                            **_pay_block(code, booking)})
+    amount = terms["grand_total"]
+    # "booking" is what a page opened before the pre-sale ended still reads.
+    _json_response(h, 200, {"ok": True, "order_code": code, "amount": amount,
+                            "booking": amount, **_pay_block(code, amount)})
 
 
 def _handle_web_book_payment(h, body: bytes) -> None:
@@ -341,7 +341,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
     code = str(data.get("order_code") or "").strip().upper()
     ref = clean_payment_ref(data.get("payment_ref"))
     if not re.fullmatch(r"XTR-\d{8}-[0-9A-F]{8}", code):
-        _refuse(h, 400, "We could not find that order. Please call 94469 03907.", "order_code")
+        _refuse(h, 400, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).", "order_code")
         return
     if not ref:
         _refuse(h, 400, "Please enter the UPI transaction ID from your payment.",
@@ -350,7 +350,7 @@ def _handle_web_book_payment(h, body: bytes) -> None:
 
     order = db_cloud.get_book_order(code) or {}
     if not order or order.get("source") != "website":
-        _refuse(h, 404, "We could not find that order. Please call 94469 03907.",
+        _refuse(h, 404, "We could not find that order. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "order_code", code)
         return
     if order.get("payment_ref"):
@@ -362,13 +362,12 @@ def _handle_web_book_payment(h, body: bytes) -> None:
         return
 
     copies = int((order.get("items") or {}).get(ITEM) or 0)
-    booking = bc.PREBOOK_AMOUNT * copies
     if not db_cloud.update_book_order(code, status="payment_review", payment_mode="upi",
                                       payment_ref=ref, payment_collected_by="pending"):
         report("webbook.save", False,
                f"payment ref {ref} for {code} could not be saved — the customer has "
                f"paid and we have not recorded it. Fix it in admin.")
-        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+        _refuse(h, 500, "We could not save your payment reference. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "save", code)
         return
     # The pending ledger row puts it under "Payments to verify" in admin.
@@ -376,12 +375,10 @@ def _handle_web_book_payment(h, body: bytes) -> None:
         report("webbook.save", False,
                f"{code} has payment ref {ref} but no ledger row — it will not show "
                f"under Payments to verify. Check it in admin.")
-        _refuse(h, 500, "We could not save your payment reference. Please call 94469 03907.",
+        _refuse(h, 500, "We could not save your payment reference. Please WhatsApp or call 94469 03907 (calls 9 am to 5 pm).",
                 "save", code)
         return
     report("webbook.save", True, "book orders are saving")
     note_outcome("ok")
-    _alert_staff(code, {"name": order.get("name"), "copies": copies,
-                        "ship_by": "india post" if (order.get("items") or {}).get(bc.INDIA_POST_KEY)
-                        else "courier"}, booking, ref)
-    _json_response(h, 200, {"ok": True, "order_code": code, "booking": booking})
+    _alert_staff(code, {"name": order.get("name"), "copies": copies}, _due(order), ref)
+    _json_response(h, 200, {"ok": True, "order_code": code})

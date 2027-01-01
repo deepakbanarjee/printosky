@@ -189,12 +189,10 @@ def test_courier_alternates_75_and_25_per_copy():
 
 
 @pytest.mark.unit
-def test_courier_india_post_premium_is_never_discounted():
-    """The premium is added after the discount, as it always was."""
-    ak = "aksharathelicham"
-    plain = bc.courier_charge({ak: 12})                              # 5% tier
-    posted = bc.courier_charge({ak: 12, bc.INDIA_POST_KEY: 1})
-    assert posted == plain + bc.INDIA_POST_PREMIUM
+def test_there_is_one_courier_rate_for_everyone():
+    """The India Post option and its premium ended with the pre-sale."""
+    assert not hasattr(bc, "INDIA_POST_PREMIUM") and not hasattr(bc, "PREBOOK_AMOUNT")
+    assert bc.courier_charge({"aksharathelicham": 1}) == 75
 
 
 @pytest.mark.unit
@@ -427,10 +425,20 @@ class TestParseCustomerOrder:
         assert parse_customer_order("2 easy english") == {"english": 2}
 
     def test_language_words(self):
-        assert parse_customer_order("malayalam book venam") == {"malayalam": 1}
+        assert parse_customer_order("malayalam book venam") == {"aksharathelicham": 1}
 
     def test_multi_book_defaults_one_each(self):
-        assert parse_customer_order("malayalam and hindi") == {"malayalam": 1, "hindi": 1}
+        assert parse_customer_order("malayalam and hindi") == {"aksharathelicham": 1, "hindi": 1}
+
+    def test_the_edition_on_sale(self):
+        assert parse_customer_order("2 Aksharathelicham") == {"aksharathelicham": 2}
+        assert parse_customer_order("അക്ഷരത്തെളിച്ചം വേണം") == {"aksharathelicham": 1}
+
+    def test_split_on_sale_separates_withdrawn_titles(self):
+        from book_catalog import split_on_sale
+        assert split_on_sale({"aksharathelicham": 2, "hindi": 1}) == \
+            ({"aksharathelicham": 2}, ["hindi"])
+        assert split_on_sale(None) == ({}, [])
 
     def test_vidyamrut_alias(self):
         assert parse_customer_order("vidyamrut 3") == {"hindi": 3}

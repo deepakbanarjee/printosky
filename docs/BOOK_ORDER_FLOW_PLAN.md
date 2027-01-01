@@ -2,8 +2,8 @@
 
 **Written 2027-01-01.** Sections 1–5 described the system as it stood that
 morning. Sections 8–9 recorded what to do and what had to be decided; those
-decisions were taken the same day, and **phase 1 and the courier change are
-now built** — see the note at the end of each. Phases 2–4 are still proposal.
+decisions were taken the same day, and **every phase has since
+been built** — see the note at the end of each.
 
 This covers the book business only — Aksharathelicham and the three older titles.
 Printing, academic orders and the store-PC side are out of scope.
@@ -40,7 +40,7 @@ place to track already exists. They differ in `source` and in entry status:
 | Website | `website` | `awaiting_payment` → `payment_review` | customer-typed UPI ref, unverified |
 | WhatsApp bot | `whatsapp` | `collecting` → `awaiting_payment` | screenshot to Anu |
 | Teacher / Anu | `divya` | `confirmed` or `delivered` | as the template declares |
-| Manual (walk-in) | `walk_in` | `confirmed`, `delivered`, or `awaiting_payment` (pre-booking) | as staff declare |
+| Manual (walk-in) | `walk_in` | `confirmed`, `delivered`, or `awaiting_payment` (not paid yet) | as staff declare |
 
 ---
 
@@ -109,22 +109,25 @@ One function: `book_catalog.courier_charge(items)`.
 opens a new bracket costs **₹75**; a book riding inside a bracket already paid
 for costs **₹25**. Then the bulk discount — **5% from 5 kg, 7.5% from 10 kg**,
 higher tier wins, never compounded, on the courier charge alone and never on
-the book price. India Post still adds ₹15 after the discount, so the premium is
-never discounted. Pickup at the office is ₹0.
+the book price. Pickup at the office is ₹0.
+
+**From 2 Jan 2027:** the pre-sale is over. Every order is paid in full up front,
+and the India Post option with its ₹15 premium is gone: one rate for everyone.
+Customers who pre-booked at ₹100 a copy owe the balance now.
 
 For Aksharathelicham (450 g) that works out as +₹75 on every odd copy and +₹25
 on every even one:
 
-| Copies | Weight | Courier | With India Post | Books | Grand total | Booking (₹100/copy) | Balance at purchase |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 450 g | ₹75 | ₹90 | ₹250 | **₹325** | ₹100 | ₹225 |
-| 2 | 900 g | ₹100 | ₹115 | ₹500 | **₹600** | ₹200 | ₹400 |
-| 3 | 1350 g | ₹175 | ₹190 | ₹750 | **₹925** | ₹300 | ₹625 |
-| 4 | 1800 g | ₹200 | ₹215 | ₹1000 | **₹1200** | ₹400 | ₹800 |
-| 5 | 2250 g | ₹275 | ₹290 | ₹1250 | **₹1525** | ₹500 | ₹1025 |
-| 6 | 2700 g | ₹300 | ₹315 | ₹1500 | **₹1800** | ₹600 | ₹1200 |
-| 10 | 4500 g | ₹500 | ₹515 | ₹2500 | **₹3000** | ₹1000 | ₹2000 |
-| 12 | 5400 g | ₹570 | ₹585 | ₹3000 | **₹3570** | ₹1200 | ₹2370 |
+| Copies | Weight | Courier | Books | Total to pay |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 450 g | ₹75 | ₹250 | **₹325** |
+| 2 | 900 g | ₹100 | ₹500 | **₹600** |
+| 3 | 1350 g | ₹175 | ₹750 | **₹925** |
+| 4 | 1800 g | ₹200 | ₹1000 | **₹1200** |
+| 5 | 2250 g | ₹275 | ₹1250 | **₹1525** |
+| 6 | 2700 g | ₹300 | ₹1500 | **₹1800** |
+| 10 | 4500 g | ₹500 | ₹2500 | **₹3000** |
+| 12 | 5400 g | ₹570 | ₹3000 | **₹3570** |
 
 **One thing to know about the implementation.** It is written by weight, not by
 copy number, so it stays right for mixed orders and for the withdrawn titles
@@ -277,7 +280,7 @@ flowchart TD
     TEACHER["Teacher forward<br/>template gains Aksharathelicham"]
     WEB["Website form"]
 
-    PHONE --> MANUAL["Admin: New book order<br/>pre-booking checkbox"]
+    PHONE --> MANUAL["Admin: New book order"]
     TEACHER --> ANU["Anu forwards"]
 
     WA --> INTAKE["One intake helper<br/>validate, price, create"]
@@ -312,7 +315,7 @@ two of three streams cannot sell the book.
 - Decide and act on `BOOKS_SALE_PAUSED`: either resume WhatsApp book sales with
   the new edition in the menu, or make the paused reply point at the web form
   and the phone number, so it stops being a dead end.
-- Add pre-booking to the WhatsApp and teacher paths, matching #148.
+- ~~Add pre-booking to the WhatsApp and teacher paths.~~ Pre-sale ended.
 
 **Phase 2 — one payee, one QR builder. Built.**
 - `upi_intent.py` builds `upi://pay?…&am=…&tr=<order code>` against one payee
@@ -326,9 +329,8 @@ two of three streams cannot sell the book.
 **Phase 3 — deliver the QR down every channel. Built.**
 - Web: a tappable Pay button above a generated, amount-locked QR. On a phone
   that beats asking someone to scan a code on the screen they are holding.
-- WhatsApp: per-order QR at the amount being asked for. The pre-booking path
-  passes the booking, not the grand total, so the code and the caption can no
-  longer disagree.
+- WhatsApp: per-order QR at the amount being asked for, so the code and the
+  caption cannot disagree.
 - Both fall back to the static QR if the intent cannot be built, and both alert
   when they do — a customer on that fallback is back to the old failure.
 - The UPI transaction ID is now optional: a payment screenshot is accepted
@@ -350,12 +352,38 @@ two of three streams cannot sell the book.
   still report success. An hourly sweep nudges her before it closes, through
   the approved template, and alerts loudly once it has.
 
-**Phase 4 — one board (half a day). Not built.**
-- Source column and per-source filters on the Book Orders page.
-- A single "needs attention" count covering every stream, on the same fail-loud
-  contract as `ops_watchdog`.
+**Phase 4 — one board. Built.**
+- `book_board.py` decides what each order needs from staff. The Book Orders page
+  opens on "Needs attention", with a count per stream and a source filter, and
+  the tab carries the total. The rules are in one place, so the page and the
+  daily message cannot disagree.
+- Work the shop has to do (check a payment, pack, hand to the courier) never
+  drops off. Waiting on someone else (unpaid, delivery not confirmed) stops
+  counting after 45 days and is listed under "Older, no reply" instead: on the
+  day it was built there were 74 parcels from June–August never marked
+  delivered, and counting them would have buried the two payments that mattered.
+- `/cron/book-board` messages the owner at 10:10 IST when something is late, and
+  says nothing otherwise. A board that cannot be read is an error everywhere,
+  never an empty list.
+- Staff can cancel an order nobody paid for. It is refused once any payment has
+  been sent in.
+
+**Phase 4a — typed orders match the menu. Built.** Phase 1 withdrew the older
+titles from the menus, but typing one still booked it, "Aksharathelicham" was not
+recognised when typed, and the teacher's "which book?" buttons and ORDER template
+listed only withdrawn titles. All of them now go through
+`book_catalog.split_on_sale`.
 
 ---
+
+### Messages to customers (added with Phase 4)
+
+- **No message twice.** `repeat_guard.py` checks every automated message against
+  `conversation_log` before it leaves. If the bot could only repeat itself, the
+  customer gets the Printosky number once and staff are alerted.
+- **When a person has to answer**, the customer is told so and given
+  94469 03907: WhatsApp any time (answered in working hours), calls 9 to 5. The
+  wording lives in `customer_contact.py`.
 
 ## 9. The open questions, and the answers given
 
@@ -368,11 +396,10 @@ two of three streams cannot sell the book.
 3. **One payee or two?** → *PhonePe has been pointed at Printosky*, so book
    money no longer splits by channel. No code change: the QR images are
    unchanged and now settle to the same place.
-4. **Is the ₹100 booking per copy or per order?** → *per copy*, as built.
+4. **Is the ₹100 booking per copy or per order?** → *per copy*, as built. Ended 2 Jan 2027.
 5. **A SIB statement export** → *available, daily.* This is what makes
    reconciliation possible once the order reference is carried on the payment,
    and it means Option C may never be needed.
 
-**Still to build: phases 2–4** — the per-order dynamic UPI QR and the single
-board. Phase 2 is gated on one test payment confirming that `tr` survives to
-the daily statement; that round-trip cannot be checked from code.
+**All phases are built.** Still open: one test payment to confirm that `tr`
+survives to the daily statement. That round-trip cannot be checked from code.

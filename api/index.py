@@ -787,10 +787,8 @@ def _handle_help_request(sender: str, trigger: str) -> None:
         )
     except Exception as exc:
         logger.warning(f"send_staff_alert in _handle_help_request failed: {exc}")
-    ack = (
-        "Got it — I've alerted the team. "
-        "Someone will message you shortly. You can keep typing in the meantime."
-    )
+    from customer_contact import HANDOFF_TEXT
+    ack = HANDOFF_TEXT
     try:
         # _send_meta logs the outbound to conversation_log on success; don't
         # double-log here.
@@ -955,8 +953,9 @@ def _handle_vendor_message(sender: str, text: str, vendor: str) -> None:
     except Exception as exc:
         logger.warning(f"vendor send_staff_alert failed for {sender}: {exc}")
     try:
+        from customer_contact import CONTACT_LINE
         _send(sender, "🙏 Thanks — I've passed this to our team. "
-                      "Someone will confirm your order shortly.")
+                      "Someone will confirm your order.\n" + CONTACT_LINE)
     except Exception as exc:
         logger.warning(f"vendor ack failed for {sender}: {exc}")
 
@@ -1002,11 +1001,13 @@ def _handle_text(sender: str, text: str, name: str | None = None) -> None:
                         # _send (whatsapp_notify._send) takes a plain STRING and
                         # builds the Meta payload itself. Passing a dict here made
                         # the message body a dict → Meta 400 → OTP never delivered.
-                        _send(
-                            sender,
-                            f"Your Printosky verification code is: *{_code}*\n\n"
-                            "Valid for 10 minutes. Do not share this code.",
-                        )
+                        from repeat_guard import repeats_ok
+                        with repeats_ok():   # asking again must resend the code
+                            _send(
+                                sender,
+                                f"Your Printosky verification code is: *{_code}*\n\n"
+                                "Valid for 10 minutes. Do not share this code.",
+                            )
             except Exception as _oe:
                 logger.error("GETOTP handler error %s: %s", sender, _oe)
         return
@@ -1598,6 +1599,8 @@ def _process_meta_webhook(data: dict) -> None:
         logger.error("Instagram webhook dispatch failed: %s", exc)
         return
 
+    from repeat_guard import customer_turn
+
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
             value    = change.get("value", {})
@@ -1682,7 +1685,8 @@ def _process_meta_webhook(data: dict) -> None:
                             logger.error("store_dispatch routing failed: %s", e)
 
                         if not handled_as_store:
-                            _handle_text(sender, text, name=pushname)
+                            with customer_turn(sender, text):
+                                _handle_text(sender, text, name=pushname)
                         try:
                             from db_cloud import log_message, upsert_contact
                             log_message(sender, "inbound", text, message_type="text")
@@ -1697,7 +1701,8 @@ def _process_meta_webhook(data: dict) -> None:
                     mime     = blk.get("mime_type", "")
                     fname    = blk.get("filename", "")
                     if media_id:
-                        storage_path = _handle_media(sender, msg_type, media_id, mime, fname)
+                        with customer_turn(sender):
+                            storage_path = _handle_media(sender, msg_type, media_id, mime, fname)
                         try:
                             from db_cloud import log_message, upsert_contact
                             log_message(sender, "inbound",
@@ -1759,7 +1764,8 @@ def _process_meta_webhook(data: dict) -> None:
                             upsert_contact(sender, name=pushname)
                         except Exception:
                             pass
-                        _handle_text(sender, reply_id, name=pushname)
+                        with customer_turn(sender):
+                            _handle_text(sender, reply_id, name=pushname)
 
 
 def _process_service_payment(job: dict, payment: dict) -> None:
@@ -2538,6 +2544,8 @@ from api.handlers_admin import (  # noqa: E402
     _handle_admin_mark_paid,
     _handle_admin_book_order_settle_divya,
     _handle_admin_book_orders_list,
+    _handle_admin_book_board,
+    _handle_admin_book_order_cancel,
     _handle_admin_return_close,
     _handle_admin_return_create,
     _handle_admin_return_received,
@@ -3701,6 +3709,37 @@ def _handle_cron_waba_window(h) -> None:
         _json_response(h, 500, {"error": str(exc)})
 
 
+def _handle_cron_book_board(h) -> None:
+    """GET /cron/book-board — once a day, tell the owner which book orders are late.
+
+    Silent when nothing is. An alert that cannot be sent is a 500, so the
+    workflow goes red: a digest nobody received is the silent failure this is
+    here to prevent. Once a day by schedule rather than through
+    ops_watchdog.report(), whose state does not survive between lambdas and
+    would repeat the alert on every cold start.
+    Auth: optional `Authorization: Bearer ${CRON_SECRET}` when CRON_SECRET is set.
+    """
+    expected = os.environ.get("CRON_SECRET", "")
+    if expected and h.headers.get("Authorization", "") != f"Bearer {expected}":
+        _json_response(h, 401, {"error": "Unauthorized"})
+        return
+    try:
+        import book_board
+        board = book_board.load()
+        summary = book_board.digest(board)
+        if summary and not _alert_ops(summary, f"📚 *{summary}*\n\n"
+                                               "Open printosky.com/admin → Book Orders."):
+            logger.error("book-board digest could not be sent")
+            _json_response(h, 500, {"error": "digest could not be sent", "late": board["late"]})
+            return
+        # Counts only: this body is printed in a public workflow log.
+        _json_response(h, 200, {"ok": True, "total": board["total"], "late": board["late"],
+                                "old": board["old"], "alerted": bool(summary)})
+    except Exception as exc:
+        logger.error("book-board cron error: %s", exc)
+        _json_response(h, 500, {"error": "book board could not be read"})
+
+
 def _handle_admin_courier_slips(h) -> None:
     """GET /admin/book-orders/courier-slips — branded A4-landscape courier slips
     + Thank-You insert for confirmed, undispatched orders (one per page, ready to
@@ -3974,6 +4013,11 @@ class handler(BaseHTTPRequestHandler):
             _handle_admin_book_orders_list(self)
             return
 
+        # Everything waiting on staff, across every stream (admin-only).
+        if self.path == "/admin/book-orders/board" or self.path.startswith("/admin/book-orders/board?"):
+            _handle_admin_book_board(self)
+            return
+
         # Returns / replacements list (admin-only).
         if self.path == "/admin/returns" or self.path.startswith("/admin/returns?"):
             _handle_admin_returns_list(self)
@@ -4034,6 +4078,9 @@ class handler(BaseHTTPRequestHandler):
         # ── Payment-review reminders to Anu (GitHub Actions cron) ─────────────
         if self.path == "/cron/waba-window" or self.path.startswith("/cron/waba-window?"):
             _handle_cron_waba_window(self)
+            return
+        if self.path == "/cron/book-board" or self.path.startswith("/cron/book-board?"):
+            _handle_cron_book_board(self)
             return
         if self.path == "/cron/payment-review-reminders" or self.path.startswith("/cron/payment-review-reminders?"):
             _handle_cron_payment_review_reminders(self)
@@ -4304,6 +4351,12 @@ class handler(BaseHTTPRequestHandler):
         )
         if _book_deliver:
             _handle_admin_book_order_deliver(self, _book_deliver.group(1))
+            return
+        _book_cancel = re.match(
+            r"^/admin/book-orders/([A-Za-z0-9\-]+)/cancel$", self.path,
+        )
+        if _book_cancel:
+            _handle_admin_book_order_cancel(self, _book_cancel.group(1))
             return
         _book_pack = re.match(
             r"^/admin/book-orders/([A-Za-z0-9\-]+)/pack$", self.path,
