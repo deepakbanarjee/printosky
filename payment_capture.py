@@ -30,6 +30,8 @@ _USD_IN, _USD_OUT, _USD_INR = 4.0, 20.0, 83.0       # per 1M tokens; telemetry o
 READ_TIMEOUT_S = 25.0
 
 PAYABLE = ("awaiting_payment", "payment_review", "partially_paid")
+# Statuses an order can hold while it has already shipped.
+_SHIPPED = ("dispatched", "delivered")
 _IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 _IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -294,6 +296,22 @@ def _balance(order: dict) -> float:
     return _order_totals(order)["grand_total"] - float(order.get("amount_paid") or 0)
 
 
+def _still_owed(order: dict) -> bool:
+    """Does this order still owe money?
+
+    A status check alone stopped answering this once teacher-forwarded orders
+    began shipping before payment (db_cloud.DIVYA_TRUST_STATUSES): such an order
+    is often already dispatched or delivered while a customer pays late. Treated
+    as settled, its payment is noted and never added to book_payments — and the
+    balance is then recovered from Divya's commission at settlement, for money
+    that did arrive.
+    """
+    status = (order.get("status") or "").strip()
+    if status in PAYABLE:
+        return True
+    return status in _SHIPPED and _balance(order) > 0.01
+
+
 def _save(d: dict, **extra) -> dict:
     row = {
         "kind": "unreadable" if d.get("error") else d.get("kind") or "payment",
@@ -434,7 +452,7 @@ def _find_order(d: dict, words: str, earlier: list) -> dict | None:
     tails = {re.sub(r"\D", "", p) for p in
              _PHONE_RE.findall(f"{words} {d.get('payer_id') or ''}")} - ours
     hits = {o["order_code"]: o for t in tails for o in _dbc.book_orders_by_phone_tail(t)}
-    owing = [o for o in hits.values() if o.get("status") in PAYABLE]
+    owing = [o for o in hits.values() if _still_owed(o)]
     return owing[0] if len(owing) == 1 else None
 
 
@@ -470,7 +488,7 @@ def attach(cap: dict, order: dict, sender: str | None) -> dict:
             bb._send_text(sender, msg)
 
     earlier = [c for c in _earlier(cap) if c.get("id") != cap["id"]]
-    owing = _balance(order) if order.get("status") in PAYABLE else None
+    owing = _balance(order) if _still_owed(order) else None
     flags = check(_as_details(cap), owing,
                   [c for c in earlier if c.get("order_code") != code], code)
     details = summary(_as_details(cap), flags)
@@ -487,8 +505,8 @@ def attach(cap: dict, order: dict, sender: str | None) -> dict:
                                     flags=flags)
         say(f"✅ This payment is already counted on *{code}*.\n{details}")
         return {"ok": True, "order_code": code}
-    if order.get("status") not in PAYABLE:
-        # Packed, sent or a teacher's order: keep the evidence, move nothing.
+    if not _still_owed(order):
+        # Settled, or a parcel with nothing left owing: keep the evidence only.
         _dbc.update_payment_capture(cap["id"], order_code=code, flags=flags)
         say(f"📝 Payment noted on *{code}* ({order.get('name') or 'no name'}). The order is "
             f"already {order.get('status')}, so nothing else changes.\n{details}")
@@ -504,7 +522,11 @@ def attach(cap: dict, order: dict, sender: str | None) -> dict:
             "not matched.")
         return {"ok": False, "error": "Could not add the payment"}
     _dbc.update_payment_capture(cap["id"], order_code=code, payment_id=pay["id"], flags=flags)
-    _dbc.update_book_order(code, status="payment_review")
+    # A dispatched or delivered parcel keeps its status: the payment row is what
+    # gets verified, and moving it back to payment_review would re-open it on the
+    # board as work still to do.
+    if (order.get("status") or "") not in _SHIPPED:
+        _dbc.update_book_order(code, status="payment_review")
     if sender:
         balance = _balance(order)
         bb._send_buttons(

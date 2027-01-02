@@ -39,7 +39,7 @@ class DB:
     def get_book_order(self, c): return dict(self.orders.get(c) or {})
     def update_book_order(self, c, **f): self.orders[c].update(f); return True
     def payable_book_orders(self, limit=100):
-        return [dict(o) for o in self.orders.values() if o["status"] in pc.PAYABLE]
+        return [dict(o) for o in self.orders.values() if pc._still_owed(o)]
     def book_orders_by_phone_tail(self, t):
         return [dict(o) for o in self.orders.values() if o["phone"].endswith(t)]
     def find_book_order_by_payment_ref(self, r):
@@ -407,3 +407,26 @@ def test_reader_returns_clean_details(monkeypatch):
 def test_reader_failures_are_said_not_guessed(monkeypatch, kw):
     _fake_sdk(monkeypatch, **kw)
     assert set(pc.read_image(b"x", "image/png")) == {"error"}
+
+
+def test_a_late_payment_on_a_shipped_teacher_order_is_counted(w):
+    """It shipped on Divya's word; paying late must still reach book_payments.
+
+    Noted-but-not-counted was the old behaviour, and it left the balance to be
+    recovered from her commission for money the customer had actually sent.
+    """
+    o = w.order(status="dispatched", source="divya", amount_paid=0)
+    w.see(shot(order_code=CODE))
+    send_image(ANU)
+    assert w.caps[1]["order_code"] == CODE
+    assert [p["order_code"] for p in w.pays.values()] == [CODE]   # a real payment row
+    assert w.orders[CODE]["status"] == "dispatched"               # still shipped
+    assert w.sent[-1][2][0] == "pf_1"                             # Anu asked Full/Part
+
+
+def test_a_shipped_order_with_nothing_owing_is_only_noted(w):
+    o = w.order(status="delivered", source="divya", amount_paid=325.0)
+    w.see(shot(order_code=CODE))
+    send_image(ANU)
+    assert not w.pays                                    # nothing to add
+    assert "nothing else changes" in w.sent[-1][1]

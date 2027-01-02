@@ -3690,11 +3690,26 @@ def unmatched_payment_captures(limit: int = 100) -> list:
 
 
 def payable_book_orders(limit: int = 100) -> list:
-    """Orders with money still owed, newest first. Raises on a failed read."""
+    """Orders with money still owed, newest first. Raises on a failed read.
+
+    Includes teacher-forwarded orders that have already shipped and still owe:
+    those go out on Divya's word before payment (DIVYA_TRUST_STATUSES), so a
+    customer paying late is paying against a dispatched or delivered parcel. Left
+    out, their payment matches no order, and the balance is recovered from her
+    commission for money that did arrive.
+    """
     res = (_client().table("book_orders").select("*")
            .in_("status", ["awaiting_payment", "payment_review", "partially_paid"])
            .order("created_at", desc=True).limit(limit).execute())
-    return res.data or []
+    orders = res.data or []
+    shipped = (_client().table("book_orders").select("*")
+               .eq("source", "divya").in_("status", ["dispatched", "delivered"])
+               .order("created_at", desc=True).limit(limit).execute()).data or []
+    paid = book_amounts_paid([o.get("order_code") for o in shipped])
+    orders += [o for o in shipped
+               if float(o.get("grand_total") or 0) - paid.get(o.get("order_code"), 0.0) > 0.01]
+    orders.sort(key=lambda o: str(o.get("created_at") or ""), reverse=True)
+    return orders[:limit]
 
 
 def book_orders_by_phone_tail(tail: str) -> list:

@@ -186,3 +186,26 @@ def test_a_settled_order_is_not_offered_for_payment(monkeypatch):
 def test_an_order_divya_collected_for_is_not_chased_by_screenshot(monkeypatch):
     _db(monkeypatch, [_order("XTR-1", payment_collected_by="divya")])
     assert db_cloud.get_unpaid_book_order("919744851875") == {}
+
+
+# ── a late bank payment still matches its shipped order ───────────────────────
+
+@pytest.mark.unit
+def test_a_shipped_unpaid_teacher_order_is_still_payable(monkeypatch):
+    """#155's matcher went by status, which stopped meaning 'owes nothing'."""
+    _db(monkeypatch, [_order("XTR-1", status="dispatched")])
+    codes = [o["order_code"] for o in db_cloud.payable_book_orders()]
+    assert codes == ["XTR-1"]
+
+
+@pytest.mark.unit
+def test_a_shipped_and_paid_order_is_not_payable(monkeypatch):
+    _db(monkeypatch, [_order("XTR-1", status="delivered")], [_paid("XTR-1", 325.0)])
+    assert db_cloud.payable_book_orders() == []
+
+
+@pytest.mark.unit
+def test_another_stream_that_shipped_is_not_reopened(monkeypatch):
+    """Only the teacher stream ships before payment."""
+    _db(monkeypatch, [_order("XTR-W", source="website", status="dispatched")])
+    assert db_cloud.payable_book_orders() == []
