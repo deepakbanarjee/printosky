@@ -1189,10 +1189,23 @@ def _handle_text(sender: str, text: str, name: str | None = None) -> None:
 
 
 def _handle_media(sender: str, msg_type: str, media_id: str,
-                  mime_type: str, orig_filename: str) -> str | None:
+                  mime_type: str, orig_filename: str, caption: str = "") -> str | None:
     """Download a WhatsApp attachment, upload to Supabase Storage, create job row."""
     from db_cloud import upload_file, insert_job_from_webhook, clear_session, save_session
     from whatsapp_notify import send_file_received_with_quote_start
+
+    # ── Anu and the shop forward order and payment screenshots ────────────────
+    # Anything else they send (a picture to print) carries on below as before.
+    if msg_type == "image":
+        from book_bot import handle_staff_image, is_staff_forwarder
+        if is_staff_forwarder(sender):
+            content = _download_meta_media(media_id)
+            if content is None:
+                from whatsapp_notify import _send
+                _send(sender, "⚠️ I could not download that picture. Please send it again.")
+                return None
+            if handle_staff_image(sender, content, mime_type or "image/jpeg", caption):
+                return None
 
     # ── Book campaign: an image sent during book_pay is a payment screenshot, ──
     # NOT a print job. Intercept before any print-job side effects.
@@ -1702,7 +1715,8 @@ def _process_meta_webhook(data: dict) -> None:
                     fname    = blk.get("filename", "")
                     if media_id:
                         with customer_turn(sender):
-                            storage_path = _handle_media(sender, msg_type, media_id, mime, fname)
+                            storage_path = _handle_media(sender, msg_type, media_id, mime, fname,
+                                                         blk.get("caption") or "")
                         try:
                             from db_cloud import log_message, upsert_contact
                             log_message(sender, "inbound",
@@ -2541,6 +2555,7 @@ from api.handlers_admin import (  # noqa: E402
     _handle_admin_import_manifest_apply,
     _handle_admin_payments_to_verify,
     _handle_admin_verify_payment,
+    _handle_admin_capture,
     _handle_admin_mark_paid,
     _handle_admin_book_order_settle_divya,
     _handle_admin_book_orders_list,
@@ -4369,6 +4384,10 @@ class handler(BaseHTTPRequestHandler):
             return
         if self.path == "/admin/book-orders/import-manifest":
             _handle_admin_import_manifest(self, body)
+            return
+        _capture = re.match(r"^/admin/book-orders/captures/(\d+)/(match|dismiss)$", self.path)
+        if _capture:
+            _handle_admin_capture(self, body, int(_capture.group(1)), _capture.group(2))
             return
         _verify_payment = re.match(
             r"^/admin/book-orders/payments/(\d+)/verify$", self.path,

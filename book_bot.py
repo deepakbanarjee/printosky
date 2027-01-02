@@ -26,6 +26,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import book_catalog as bc
 import db_cloud as _dbc
@@ -80,6 +82,9 @@ _QR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # Anu is ALSO the Divya order forwarder — she sends new orders here using
 # the ORDER template below (see _handle_anu_order / book_catalog.parse_anu_order).
 VERIFIER_PHONE = os.environ.get("PAYMENT_VERIFIER_PHONE", "919072034907")
+# The shop's own number: it forwards order and payment screenshots too, and can
+# say whether a payment arrived. It gets none of Anu's other powers.
+SHOP_PHONE = os.environ.get("BOOK_ALERT_PHONE", "919446903907")
 
 # The template Anu uses to forward a Divya order (echoed back to her on errors).
 ANU_TEMPLATE = (
@@ -527,7 +532,8 @@ def _cart_line(items: dict) -> str:
     return ", ".join(parts) if parts else "—"
 
 
-def _forward_to_verifier(order: dict, payment: dict, content: bytes, mime_type: str) -> None:
+def _forward_to_verifier(order: dict, payment: dict, content: bytes, mime_type: str,
+                         seen: str = "") -> None:
     """Forward ONE payment screenshot to Anu with Full / Part / Not-received.
 
     Buttons are keyed by the *payment row id* (not the order), so Anu can act on
@@ -551,6 +557,7 @@ def _forward_to_verifier(order: dict, payment: dict, content: bytes, mime_type: 
         f"+{re.sub(r'[^0-9]', '', order.get('phone', ''))}\n"
         f"Items: {_cart_line(order.get('items') or {})}\n"
         f"📍 {order.get('address', '')}{dtdc_line}"
+        + (f"\n\n{seen}" if seen else "")
     )
     try:
         from whatsapp_notify import send_file
@@ -567,7 +574,8 @@ def _forward_to_verifier(order: dict, payment: dict, content: bytes, mime_type: 
 
 
 def _forward_payment_text_to_verifier(order: dict, payment: dict,
-                                      raw_text: str, parsed: dict) -> None:
+                                      raw_text: str, parsed: dict,
+                                      seen: str = "") -> None:
     """Forward a *pasted* payment confirmation (no screenshot) to Anu.
 
     Mirrors _forward_to_verifier but sends the customer's text instead of an
@@ -591,6 +599,7 @@ def _forward_payment_text_to_verifier(order: dict, payment: dict,
         f"+{re.sub(r'[^0-9]', '', order.get('phone', ''))}\n"
         f"Items: {_cart_line(order.get('items') or {})}\n"
         f"📍 {order.get('address', '')}{dtdc_line}\n\n"
+        + (f"{seen}\n\n" if seen else "") +
         f"— pasted message —\n{(raw_text or '').strip()[:600]}"
     )
     _send_text(VERIFIER_PHONE, caption)
@@ -1535,6 +1544,8 @@ def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
                           "Your order has been cancelled. Reply *books* anytime to start a new order.")
         return []
     pay = bc.parse_payment_text(text)
+    if not pay and re.fullmatch(r"(?!91[6-9])\d{12}", t):
+        pay = {"ref": t, "amount": None}    # just the transaction number, nothing else
     if pay:
         # Customer pasted their bank/UPI confirmation instead of a screenshot.
         # Record a pending payment row and route it to Anu to confirm, exactly
@@ -1544,8 +1555,10 @@ def _handle_pay(phone: str, text: str, order: dict) -> list[str]:
                                payment_ref=pay.get("ref") or None)
         _dbc.save_session(DB, phone, step="book_pay", needs_human=True)
         try:
-            _forward_payment_text_to_verifier(_dbc.get_book_order(code) or order,
-                                              payment, text, pay)
+            import payment_capture
+            fresh = _dbc.get_book_order(code) or order
+            seen = payment_capture.capture_for_order(fresh, payment, "customer", text=text)
+            _forward_payment_text_to_verifier(fresh, payment, text, pay, seen)
         except Exception as exc:
             logger.error("forward payment text to verifier failed for %s: %s", code, exc)
         _send_text(phone,
@@ -1901,7 +1914,11 @@ def handle_payment_proof(phone: str, content: bytes, mime_type: str) -> list[str
     _dbc.save_session(DB, phone, step="book_pay", needs_human=True)
     # Forward THIS screenshot to Anu for full/part validation.
     try:
-        _forward_to_verifier(_dbc.get_book_order(code), payment, content, mime_type)
+        fresh = _dbc.get_book_order(code)
+        import payment_capture
+        seen = payment_capture.capture_for_order(
+            fresh or order, payment, "customer", content=content, mime=mime_type, url=url or None)
+        _forward_to_verifier(fresh, payment, content, mime_type, seen)
     except Exception as exc:
         logger.error("forward to verifier failed for %s: %s", code, exc)
     return [
@@ -2092,6 +2109,27 @@ def send_verifier_reminders(idle_minutes: int = 30, cooldown_hours: int = 3) -> 
     return {"found": len(stale), "reminded": reminded}
 
 
+_acting_staff: ContextVar[str | None] = ContextVar("acting_staff", default=None)
+
+
+def _staff() -> str:
+    """Who the staff-side replies below go to: whoever is acting, else Anu."""
+    return _acting_staff.get() or VERIFIER_PHONE
+
+
+def _is_shop() -> bool:
+    return _staff() == SHOP_PHONE
+
+
+@contextmanager
+def _acting_as(phone: str):
+    token = _acting_staff.set(phone)
+    try:
+        yield
+    finally:
+        _acting_staff.reset(token)
+
+
 def _handle_anu_order(parsed: dict) -> None:
     """Create a Divya-forwarded order from a parsed ORDER template, reply to Anu.
 
@@ -2111,7 +2149,7 @@ def _handle_anu_order(parsed: dict) -> None:
     """
     if not parsed.get("ok"):
         problems = "\n".join(f"• {e}" for e in (parsed.get("errors") or ["Couldn't read the order"]))
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    "⚠️ I couldn't save that order:\n" + problems +
                    "\n\nPlease resend using this template:\n\n" + ANU_TEMPLATE)
         return
@@ -2136,7 +2174,7 @@ def _handle_anu_order(parsed: dict) -> None:
         delivery_method=deliv, via_divya=True, source="divya",
     )
     if not row:
-        _send_text(VERIFIER_PHONE, "⚠️ Something went wrong saving the order — please try again.")
+        _send_text(_staff(), "⚠️ Something went wrong saving the order — please try again.")
         return
 
     # Ask the customer for the money. Nothing else in this flow ever did, which
@@ -2150,17 +2188,17 @@ def _handle_anu_order(parsed: dict) -> None:
     summary = _divya_summary(code, parsed["name"], parsed["phone"], items, courier,
                              grand, commission, parsed["payment_collected_by"],
                              deliv, qr_sent=qr_sent)
-    _send_buttons(VERIFIER_PHONE, summary, [(f"acanc_{code}", "❌ Cancel order")])
+    _send_buttons(_staff(), summary, [(f"acanc_{code}", "❌ Cancel order")])
 
 
 def _cancel_divya_order(code: str) -> None:
     """Cancel a just-created Divya order at Anu's request."""
     order = _dbc.get_book_order(code)
     if not order:
-        _send_text(VERIFIER_PHONE, f"⚠️ Couldn't find order *{code}* to cancel.")
+        _send_text(_staff(), f"⚠️ Couldn't find order *{code}* to cancel.")
         return
     _dbc.update_book_order(code, status="cancelled")
-    _send_text(VERIFIER_PHONE, f"🗑️ Cancelled *{code}* — it won't be printed or couriered.")
+    _send_text(_staff(), f"🗑️ Cancelled *{code}* — it won't be printed or couriered.")
 
 
 def _divya_payment_tail(unpaid: bool, qr_sent: bool, grand: float) -> str:
@@ -2204,7 +2242,7 @@ def _divya_summary(code, name, phone, items, courier, grand, commission,
 
 
 def _create_divya_confirmed(code, name, phone, address, items,
-                            payment_collected_by="pending", delivery_method="courier") -> None:
+                            payment_collected_by="pending", delivery_method="courier") -> bool:
     """Create a teacher-forwarded order from a clear, complete parse, and ping Anu.
 
     Same money rule as _handle_anu_order: an order nobody has collected for is
@@ -2226,18 +2264,19 @@ def _create_divya_confirmed(code, name, phone, address, items,
         via_divya=True, source="divya",
     )
     if not row:
-        _send_text(VERIFIER_PHONE, "⚠️ Something went wrong saving the order — please try again.")
-        return
+        _send_text(_staff(), "⚠️ Something went wrong saving the order — please try again.")
+        return False
     qr_sent = False
     if unpaid and grand > 0:
         qr_sent = _request_payment(code, phone, row, grand,
                                    who=f"a teacher-forwarded order for {name or 'this customer'}")
     _send_buttons(
-        VERIFIER_PHONE,
+        _staff(),
         _divya_summary(code, name, phone, items, courier, grand, commission,
                        payment_collected_by, delivery_method, qr_sent=qr_sent),
         [(f"acanc_{code}", "❌ Cancel order")],
     )
+    return True
 
 
 # Buttons offered when asking Anu which book a forwarded order is for.
@@ -2253,7 +2292,7 @@ _BOOK_TITLE = {k: bc.BOOKS[k]["label"].split(" (")[0] for k in bc.ITEM_KEYS}
 
 
 def _anu_session() -> dict:
-    return _dbc.get_session(DB, VERIFIER_PHONE) or {}
+    return _dbc.get_session(DB, _staff()) or {}
 
 
 def _anu_buffer(sess: dict) -> str:
@@ -2278,12 +2317,12 @@ def _anu_save_buffer(raw: str, step: str, order: dict | None = None) -> None:
     blob = {"raw": raw, "ts": datetime.now(timezone.utc).isoformat()}
     if order is not None:
         blob["order"] = order
-    _dbc.save_session(DB, VERIFIER_PHONE, step=step,
+    _dbc.save_session(DB, _staff(), step=step,
                       saved_json=json.dumps(blob, ensure_ascii=True))
 
 
 def _anu_clear_buffer() -> None:
-    _dbc.save_session(DB, VERIFIER_PHONE, step="", saved_json="")
+    _dbc.save_session(DB, _staff(), step="", saved_json="")
 
 
 # ── part-payment verification (per-screenshot) ────────────────────────────────
@@ -2294,7 +2333,7 @@ def _anu_set_pending_payment(payid, code: str, balance: float) -> None:
     from datetime import datetime, timezone
     blob = {"pending_payment_id": payid, "code": code, "balance": balance,
             "ts": datetime.now(timezone.utc).isoformat()}
-    _dbc.save_session(DB, VERIFIER_PHONE, step="await_part_amount",
+    _dbc.save_session(DB, _staff(), step="await_part_amount",
                       saved_json=json.dumps(blob, ensure_ascii=True))
 
 
@@ -2333,7 +2372,7 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
     if grand > 0 and paid >= grand:
         res = confirm_book_order(code)            # notifies the customer
         if not res.get("ok"):
-            _send_text(VERIFIER_PHONE,
+            _send_text(_staff(),
                        f"⚠️ *{code}* is fully paid but the confirm did not save — "
                        "please tap Confirm again.")
             return
@@ -2343,7 +2382,7 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
                   if res.get("already_shipped") else "confirmed, customer notified."))
         if over > 0:
             msg += f"\n⚠️ Overpaid by ₹{over:.0f}; refund manually."
-        _send_text(VERIFIER_PHONE, msg)
+        _send_text(_staff(), msg)
         return
 
     # Same reason as confirm_book_order: a part payment on a parcel that has
@@ -2373,11 +2412,11 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
                        f"✅ Received ₹{paid:.0f} for *{code}*. Balance ₹{balance:.0f}. "
                        "Please pay the rest and send a screenshot. 🙏")
     if rejected:
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    f"❌ Marked not received for *{code}* — paid ₹{paid:.0f}, "
                    f"balance ₹{balance:.0f}. Customer asked to (re)send.")
     else:
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    f"➗ Recorded ₹{paid:.0f} for *{code}* — balance ₹{balance:.0f}.")
 
 
@@ -2385,10 +2424,10 @@ def _handle_payment_action(kind: str, payid: int) -> None:
     """Anu tapped Full / Part / Not-received on a specific screenshot."""
     pay = _dbc.get_book_payment(payid)
     if not pay:
-        _send_text(VERIFIER_PHONE, "⚠️ Couldn't find that screenshot.")
+        _send_text(_staff(), "⚠️ Couldn't find that screenshot.")
         return
     if pay.get("status") != "pending":
-        _send_text(VERIFIER_PHONE, f"That screenshot was already {pay.get('status')}.")
+        _send_text(_staff(), f"That screenshot was already {pay.get('status')}.")
         return
     code = pay["order_code"]
     order = _dbc.get_book_order(code) or {}
@@ -2403,7 +2442,7 @@ def _handle_payment_action(kind: str, payid: int) -> None:
         _after_payment_change(code)
     else:                                 # pp → part: ask Anu for the amount
         _anu_set_pending_payment(payid, code, balance)
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    f"How much is this screenshot for *{code}*? "
                    f"Reply just the amount (e.g. 500). Balance is ₹{balance:.0f}.")
 
@@ -2488,21 +2527,23 @@ def _recover_order_from_raw(raw: str) -> dict:
     return {"name": name, "address": ", ".join(rest)}
 
 
-def _send_staged_confirm(o: dict) -> None:
+def _send_staged_confirm(o: dict, ok: str = "aok", no: str = "axx", note: str = "") -> None:
     """Show ONE 'Confirm this order?' prompt for the staged order `o`."""
     totals = bc.divya_order_terms(o["phone"], o["items"], "courier")
-    _send_buttons(
-        VERIFIER_PHONE,
+    body = (
         "📋 *Confirm this order?*\n"
         f"{o['name']} · +{o['phone']}\n"
         f"{o.get('address') or '—'}\n"
         f"{_cart_line(o['items'])}\n"
         f"Books ₹{totals['books_total']:.0f} + Courier ₹{totals['courier']:.0f} = "
-        f"*₹{totals['grand_total']:.0f}*\n"
-        f"Divya commission (ML): ₹{totals['commission']:.0f} | "
-        f"Pradeep (HI+EN): ₹{totals['pradeep_commission']:.0f}",
-        [("aok", "✅ Confirm & print"), ("axx", "❌ Cancel")],
+        f"*₹{totals['grand_total']:.0f}*"
     )
+    if not _is_shop():
+        body += (f"\nDivya commission (ML): ₹{totals['commission']:.0f} | "
+                 f"Pradeep (HI+EN): ₹{totals['pradeep_commission']:.0f}")
+    _send_buttons(_staff(), body + (f"\n{note}" if note else ""),
+                  [(ok, "✅ Save order" if _is_shop() else "✅ Confirm & print"),
+                   (no, "❌ Cancel")])
 
 
 def _anu_add_book_to_staged(key: str) -> None:
@@ -2535,7 +2576,7 @@ def _handle_anu_freeform(text: str) -> None:
     tapped = bm.group(1) if bm else None
     if bm:
         if tapped not in bc.BOOK_KEYS:      # a button sent before the title was withdrawn
-            _send_buttons(VERIFIER_PHONE,
+            _send_buttons(_staff(),
                           f"⚠️ {_BOOK_TITLE.get(tapped, 'That book')} is no longer available. "
                           "Order the new edition instead?", _BOOK_BUTTONS)
             return
@@ -2572,24 +2613,24 @@ def _handle_anu_freeform(text: str) -> None:
 
     if not o["name"]:                                   # can't identify a customer yet
         _anu_save_buffer(raw, "anu_intake")
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    "👍 Got it — send the rest of the order (name + address + book).")
         return
     if len(o["phone"]) < 10:                            # missing phone → ask
         _anu_save_buffer(raw, "anu_intake")
-        _send_text(VERIFIER_PHONE, f"📞 What's the phone number for *{o['name']}*?")
+        _send_text(_staff(), f"📞 What's the phone number for *{o['name']}*?")
         return
     gone = [k for k in o["items"] if k not in bc.BOOK_KEYS]
     if gone:                                            # withdrawn → say so, then ask
         _anu_save_buffer(raw, "anu_intake")
         names = " and ".join(_BOOK_TITLE.get(k, k) for k in gone)
-        _send_buttons(VERIFIER_PHONE,
+        _send_buttons(_staff(),
                       f"⚠️ {names} no longer available. Order the new edition for "
                       f"*{o['name']}* ({o['copies']} copy/s)?", _BOOK_BUTTONS)
         return
     if not o["items"] or not o["book_explicit"]:        # book not named → ask
         _anu_save_buffer(raw, "anu_intake")
-        _send_buttons(VERIFIER_PHONE,
+        _send_buttons(_staff(),
                       f"📕 Which book for *{o['name']}* ({o['copies']} copy/s)?",
                       _BOOK_BUTTONS)
         return
@@ -2606,7 +2647,7 @@ def _confirm_staged() -> None:
     import json
     sess = _anu_session()
     if sess.get("step") != "anu_staged":
-        _send_text(VERIFIER_PHONE, "✅ That order was already saved.")
+        _send_text(_staff(), "✅ That order was already saved.")
         return
     try:
         o = json.loads(sess.get("saved_json") or "{}").get("order")
@@ -2614,17 +2655,54 @@ def _confirm_staged() -> None:
         o = None
     if not o or not o.get("items"):
         _anu_clear_buffer()
-        _send_text(VERIFIER_PHONE, "⚠️ That order expired — please forward it again.")
+        _send_text(_staff(), "⚠️ That order expired — please forward it again.")
         return
     # Clear BEFORE creating so a second Confirm tap sees no staged order.
     _anu_clear_buffer()
-    _create_divya_confirmed(_new_order_code(), o["name"], o["phone"],
-                            o.get("address") or "", o["items"])
+    _create_staged(o)
+
+
+def _create_staged(o: dict, ask_payment: bool = True) -> str:
+    """Save a confirmed staged order. Returns its code, or "" (sender told).
+
+    Anu forwards the teacher's orders, which print without waiting for payment.
+    The shop forwards ordinary customers, who pay first.
+    """
+    code = _new_order_code()
+    args = (o["name"], o["phone"], o.get("address") or "", o["items"])
+    saved = (_create_shop_order(code, *args, ask_payment=ask_payment) if _is_shop()
+             else _create_divya_confirmed(code, *args))
+    return code if saved else ""
+
+
+def _create_shop_order(code, name, phone, address, items, ask_payment: bool = True) -> bool:
+    """An order the shop took itself: same terms as one typed into admin, unpaid."""
+    totals = bc.compute_totals(items)
+    row = _dbc.create_walk_in_order(
+        code, name, "91" + re.sub(r"\D", "", phone)[-10:], address, items,
+        totals["books_total"], totals["courier"],
+        totals["books_total"] + totals["courier"],
+        payment_mode="upi", status="awaiting_payment",
+        commission=bc.commission_for(items),
+        pradeep_commission=bc.pradeep_commission_for(items),
+        payment_collected_by="pending",
+    )
+    if not row:
+        _send_text(_staff(), "⚠️ Something went wrong saving the order — please try again.")
+        return False
+    msg = f"✅ *Order saved:* {code}\n{name} · ₹{_order_totals(row)['grand_total']:.0f}"
+    if ask_payment:
+        _send_buttons(_staff(), msg + "\n\nWaiting for payment. If they have paid, forward "
+                                      "the payment message or screenshot here.",
+                      [(f"aqr_{code}", "📲 Send them the QR")])
+    else:
+        _send_text(_staff(), msg)
+    return True
 
 
 def _discard_staged() -> None:
     _anu_clear_buffer()
-    _send_text(VERIFIER_PHONE, "❌ Discarded. Forward the order again when ready.")
+    _send_text(_staff(), "❌ Discarded. Forward the order again when ready.")
 
 
 def _handle_payment_verdict(action: str, code: str) -> None:
@@ -2632,16 +2710,16 @@ def _handle_payment_verdict(action: str, code: str) -> None:
     if action == "vconf":
         res = confirm_book_order(code)
         if res.get("ok"):
-            _send_text(VERIFIER_PHONE, f"✅ Confirmed *{code}* — customer notified. Thanks Anu! 🙏")
+            _send_text(_staff(), f"✅ Confirmed *{code}* — customer notified. Thanks Anu! 🙏")
         elif res.get("error") == "status_not_persisted":
-            _send_text(VERIFIER_PHONE, f"⚠️ Couldn't save the confirmation for *{code}* — "
+            _send_text(_staff(), f"⚠️ Couldn't save the confirmation for *{code}* — "
                                        "it is still NOT confirmed. Please tap Confirm again.")
         else:
-            _send_text(VERIFIER_PHONE, f"⚠️ Couldn't find order *{code}*.")
+            _send_text(_staff(), f"⚠️ Couldn't find order *{code}*.")
         return
     order = _dbc.get_book_order(code)
     if not order:
-        _send_text(VERIFIER_PHONE, f"⚠️ Couldn't find order *{code}*.")
+        _send_text(_staff(), f"⚠️ Couldn't find order *{code}*.")
         return
     _dbc.update_book_order(code, status="awaiting_payment")
     cust = order.get("phone")
@@ -2650,7 +2728,7 @@ def _handle_payment_verdict(action: str, code: str) -> None:
         _send_text(cust, f"⚠️ We couldn't verify your payment for *{code}*. "
                          "Please *resend a clear screenshot* of the payment, "
                          "or contact us if you've already paid. 🙏\n" + CONTACT_LINE)
-    _send_text(VERIFIER_PHONE, f"❌ Rejected *{code}* — customer asked to resend.")
+    _send_text(_staff(), f"❌ Rejected *{code}* — customer asked to resend.")
 
 
 BOOK_FEEDBACK_TEMPLATE = os.environ.get("BOOK_FEEDBACK_TEMPLATE", "book_feedback_request")
@@ -2698,7 +2776,7 @@ def _handle_dtdc_delivered(t: str) -> bool:
     ref = m.group(1)
     order = _dbc.find_dispatched_by_tracking(ref)
     if not order:
-        _send_text(VERIFIER_PHONE,
+        _send_text(_staff(),
                    f"⚠️ DTDC {ref}: no dispatched order found with that tracking number. "
                    "If it's ours, mark it delivered manually.")
         return True
@@ -2712,7 +2790,7 @@ def _handle_dtdc_delivered(t: str) -> bool:
     tail = (" Review request sent to the customer."
             if requested else
             " (Customer review request pending — feedback template not live yet.)")
-    _send_text(VERIFIER_PHONE, f"✅ {code} marked *delivered* ({ref}).{tail}")
+    _send_text(_staff(), f"✅ {code} marked *delivered* ({ref}).{tail}")
     return True
 
 
@@ -2730,7 +2808,7 @@ def _handle_feedback_reply(phone: str, text: str) -> list[str]:
         _dbc.save_book_feedback(code, phone, rating=rating, comment=comment)
         stars = ("⭐" * rating) if rating else "—"
         _send_text(
-            VERIFIER_PHONE,
+            _staff(),
             f"📣 *Book feedback* — {order.get('name') or phone} ({code})\n"
             f"Rating: {rating if rating else '—'}/5 {stars}\n"
             f"Comment: {comment or '—'}")
@@ -2746,9 +2824,17 @@ def handle_verifier_reply(sender: str, text: str) -> bool:
     LLM-parsed). Every message from Anu's number is consumed here (returns True)
     so it never falls into the customer flow.
     """
-    if re.sub(r"\D", "", sender or "") != re.sub(r"\D", "", VERIFIER_PHONE):
-        return False
+    who = re.sub(r"\D", "", sender or "")
     t = (text or "").strip()
+    if who == SHOP_PHONE:
+        with _acting_as(who):
+            return _handle_shop_reply(t)
+    if who != re.sub(r"\D", "", VERIFIER_PHONE):
+        return False
+
+    import payment_capture
+    if payment_capture.handle_button(VERIFIER_PHONE, t):
+        return True
 
     # 0. Per-screenshot part-payment validation (Full / Part / Not-received).
     pm = re.match(r"^(pf|pp|pr)_(\d+)$", t)
@@ -2810,9 +2896,76 @@ def handle_verifier_reply(sender: str, text: str) -> bool:
         _handle_anu_order(parsed)
         return True
 
+    # 4.5 A forwarded payment message (bank alert, UPI text).
+    if payment_capture.handle_forward(VERIFIER_PHONE, "anu", text=t):
+        return True
+
     # 5. Free-form teacher forward → auto-combine + confirm before save.
     _handle_anu_freeform(t)
     return True
+
+
+def _handle_shop_reply(t: str) -> bool:
+    """Texts from the shop's own number. Unlike Anu's, most of them are ordinary
+    chat, so only buttons, payment messages and answers we asked for are taken."""
+    import payment_capture
+    if payment_capture.handle_button(SHOP_PHONE, t):
+        return True
+    m = re.match(r"^(pf|pp|pr)_(\d+)$", t)
+    if m:
+        _handle_payment_action(m.group(1), int(m.group(2)))
+        return True
+    m = re.match(r"^aqr_(XTR-\S+)$", t)
+    if m:
+        order = _dbc.get_book_order(m.group(1)) or {}
+        if order.get("status") not in ("awaiting_payment", "partially_paid"):
+            _send_text(SHOP_PHONE, "That order is not waiting for payment.")
+            return True
+        sent = _send_qr(order["phone"], order)
+        _send_text(SHOP_PHONE, "✅ QR sent." if sent else
+                   "⚠️ The QR could not be sent. The customer may not have messaged this "
+                   "number in the last 24 hours. Please send them the QR yourself.")
+        return True
+    if t == "aok":
+        _confirm_staged()
+        return True
+    if t == "axx":
+        _discard_staged()
+        return True
+    if t.startswith("abook_"):
+        _handle_anu_freeform(t)
+        return True
+    pend = _anu_get_pending_payment()
+    am = re.match(r"^\s*(?:₹|rs\.?\s*)?(\d{1,6}(?:\.\d+)?)\s*$", t, re.I) if pend else None
+    if am:
+        _anu_clear_buffer()
+        res = verify_payment_from_admin(pend["pending_payment_id"], "part", float(am.group(1)))
+        if not res.get("ok"):
+            _send_text(SHOP_PHONE, f"⚠️ {res.get('error')}")
+        return True
+    if payment_capture.handle_forward(SHOP_PHONE, "shop", text=t):
+        return True
+    sess = _anu_session()
+    if sess.get("step") == "anu_intake":
+        if _anu_buffer(sess):
+            _handle_anu_freeform(t)
+            return True
+        _anu_clear_buffer()                 # gone stale: back to ordinary chat
+    return False
+
+
+def handle_staff_image(sender: str, content: bytes, mime: str, caption: str = "") -> bool:
+    """A picture from Anu or the shop. False = not an order or payment: print it."""
+    import payment_capture
+    who = re.sub(r"\D", "", sender or "")
+    with _acting_as(who):
+        return payment_capture.handle_forward(
+            who, "shop" if who == SHOP_PHONE else "anu",
+            content=content, mime=mime, caption=caption)
+
+
+def is_staff_forwarder(phone: str) -> bool:
+    return re.sub(r"\D", "", phone or "") in (re.sub(r"\D", "", VERIFIER_PHONE), SHOP_PHONE)
 
 
 def confirm_book_order(order_code: str) -> dict:

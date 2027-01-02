@@ -6181,7 +6181,8 @@ async function loadPaymentsToVerify() {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { _paymentsFailed(box, 'HTTP ' + r.status); return; }
-    renderPayments(data.payments || []);
+    renderPayments(data.payments || [], data.unmatched || []);
+    if (data.details_error) box.insertAdjacentHTML('beforeend', `<div class="book-board failed">Could not load transaction details or unmatched payments (${esc(data.details_error)}). Tap Refresh.</div>`);
   } catch (e) { _paymentsFailed(box, e.message); }
 }
 
@@ -6190,11 +6191,52 @@ function _paymentsFailed(box, why) {
   box.innerHTML = `<div class="book-board failed">Could not load payments to verify (${esc(why)}). Tap Refresh.</div>`;
 }
 
-function renderPayments(rows) {
+// What was read from a screenshot or message, with anything that needs a second look.
+function _captureDetails(c) {
+  const bits = [c.amount != null ? '₹' + Number(c.amount) : '',
+    (c.utr || c.app_txn_id) ? 'Ref <strong>' + esc(c.utr || c.app_txn_id) + '</strong>' : '',
+    esc(c.paid_at || ''), c.payer ? 'from ' + esc(c.payer) : '', c.payee ? 'to ' + esc(c.payee) : '',
+  ].filter(Boolean).join(' · ');
+  const by = { anu: 'Anu', shop: 'Printosky', customer: 'customer', website: 'website' }[c.source] || '';
+  return `<div style="margin-top:4px">${bits || 'Nothing could be read'} <span style="color:#888">(sent by ${by})</span></div>`
+    + (c.flags || []).map(f => `<div style="color:#b91c1c">⚠️ ${esc(f)}</div>`).join('');
+}
+
+function _unmatchedCard(c) {
+  const pic = c.media_url
+    ? `<a href="${esc(c.media_url)}" target="_blank" rel="noopener">Open picture</a>`
+    : `<div style="color:#555;white-space:pre-wrap">${esc((c.raw_text || '').slice(0, 300))}</div>`;
+  return `<div style="border:1px solid #93c5fd;border-radius:8px;padding:12px;margin-bottom:8px;color:#222;background:#f5f9ff;font-size:.85rem">
+    ${_captureDetails(c)}${pic}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="ctrl-btn" onclick="captureAction(${Number(c.id)},'match')">Match to an order</button>
+      <button class="ctrl-btn" onclick="captureAction(${Number(c.id)},'dismiss')">Not a book payment</button>
+    </div></div>`;
+}
+
+async function captureAction(id, action) {
+  let order_code;
+  if (action === 'match') {
+    order_code = (prompt('Order code for this payment (XTR-...)', '') || '').trim();
+    if (!order_code) return;
+  } else if (!confirm('Take this off the list? It will not be counted on any order.')) return;
+  try {
+    const r = await fetch(`${ACAD_API}/admin/book-orders/captures/${id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Password': _convPw() },
+      body: JSON.stringify({ order_code }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) { alert(data.error || ('HTTP ' + r.status)); return; }
+    loadPaymentsToVerify();
+    loadBookOrders();
+  } catch (e) { alert('Network error: ' + e.message); }
+}
+
+function renderPayments(rows, unmatched = []) {
   const box = document.getElementById('payments-to-verify');
   if (!box) return;
-  if (!rows.length) { box.innerHTML = ''; return; }        // nothing pending → hide
-  const esc = s => (s || '').replace(/</g, '&lt;');
+  if (!rows.length && !unmatched.length) { box.innerHTML = ''; return; }   // nothing pending → hide
   const proofImg = url => url
     ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open full screenshot"><img src="${esc(url)}" alt="payment" loading="lazy" style="max-width:130px;max-height:170px;border-radius:8px;border:1px solid #ddd;object-fit:cover;display:block;cursor:zoom-in"></a>`
     : '<span style="color:#999;font-size:.75rem">No screenshot</span>';
@@ -6212,18 +6254,20 @@ function renderPayments(rows) {
       // A screenshot to act on — one Full/Part/Not-received set per pending payment.
       body = ref + o.pending.map(p => `<div style="display:flex;gap:12px;margin-top:8px;border-top:1px dashed #e6c98a;padding-top:8px">
         <div>${proofImg(p.proof_url)}</div>
+        <div><div style="margin-bottom:8px">${(p.details || []).map(_captureDetails).join('')}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start">
           <button class="ctrl-btn" style="background:#16a34a;color:#fff;border-color:#16a34a" onclick="verifyPayment(${p.payid},'full')">✅ Full ₹${o.balance || 0}</button>
           <button class="ctrl-btn" onclick="verifyPayment(${p.payid},'part')">➗ Part</button>
           <button class="ctrl-btn" style="background:#dc2626;color:#fff;border-color:#dc2626" onclick="verifyPayment(${p.payid},'reject')">❌ Not received</button>
-        </div></div>`).join('');
+        </div></div></div>`).join('');
     } else {
       // Partially paid, no new screenshot — a reference so the balance isn't lost.
       body = `<div style="margin-top:8px;color:#b45309;font-size:.8rem">⏳ ₹${o.balance || 0} balance — waiting for the customer to pay the rest.</div>`;
     }
     return `<div style="border:1px solid #f0ad4e;border-radius:8px;padding:12px;margin-bottom:8px;color:#222;background:#fffdf5;font-size:.85rem">${head}${body}</div>`;
   }).join('');
-  box.innerHTML = `<div style="font-weight:600;font-size:.9rem;margin-bottom:6px">💳 Payments to verify (${rows.length})</div>${cards}`;
+  box.innerHTML = `<div style="font-weight:600;font-size:.9rem;margin-bottom:6px">💳 Payments to verify (${rows.length})</div>${cards}`
+    + (unmatched.length ? `<div style="font-weight:600;font-size:.9rem;margin:10px 0 6px">❓ Payments not matched to an order (${unmatched.length})</div>${unmatched.map(_unmatchedCard).join('')}` : '');
 }
 
 async function balanceReceived(code, balance) {
