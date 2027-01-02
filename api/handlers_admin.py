@@ -789,7 +789,8 @@ def _handle_admin_payments_to_verify(h) -> None:
         _json_response(h, 403, {"error": "Unauthorized"})
         return
     try:
-        from db_cloud import list_book_orders, get_book_payments, book_amount_paid
+        from db_cloud import (list_book_orders, get_book_payments, book_amount_paid,
+                              captures_for_payments, unmatched_payment_captures)
         out = []
         # Keep an order in the panel until its payment is fully cleared (confirmed):
         # payment_review = a screenshot to act on; partially_paid = money in but a
@@ -810,9 +811,61 @@ def _handle_admin_payments_to_verify(h) -> None:
                     "source": o.get("source"), "payment_ref": o.get("payment_ref"),
                     "pending": pending,
                 })
-        _json_response(h, 200, {"payments": out})
+        # The screenshots and buttons must still show if the extra details cannot.
+        extra = {"unmatched": []}
+        try:
+            details = captures_for_payments([p["payid"] for o in out for p in o["pending"]])
+            for o in out:
+                for p in o["pending"]:
+                    p["details"] = [_capture_view(c) for c in details.get(p["payid"], [])]
+            extra["unmatched"] = [_capture_view(c) for c in unmatched_payment_captures()]
+        except Exception as exc:
+            logger.error("payment details could not be loaded: %s", exc)
+            extra["details_error"] = str(exc)
+        _json_response(h, 200, {"payments": out, **extra})
     except Exception as exc:
         logger.error("payments-to-verify error: %s", exc)
+        _json_response(h, 500, {"error": str(exc)})
+
+
+def _capture_view(c: dict) -> dict:
+    """The parts of a payment_captures row the console shows."""
+    return {k: c.get(k) for k in (
+        "id", "created_at", "source", "media_url", "raw_text", "amount", "utr",
+        "app_txn_id", "paid_at", "payer", "payee", "flags")}
+
+
+def _handle_admin_capture(h, body, capture_id: int, action: str) -> None:
+    """POST /admin/book-orders/captures/<id>/match {order_code} — tie a payment we
+    could not place to its order; it then appears under Payments to verify.
+    POST .../dismiss — it is not a book payment; take it off the list."""
+    if not _auth_admin_pw(_admin_pw_from_request(h)):
+        _json_response(h, 403, {"error": "Unauthorized"})
+        return
+    try:
+        import db_cloud
+        cap = db_cloud.get_payment_capture(capture_id)
+        if not cap:
+            _json_response(h, 404, {"error": "Payment not found"})
+            return
+        if action == "dismiss":
+            ok = db_cloud.claim_payment_capture(capture_id, ("unmatched",), "dismissed")
+            _json_response(h, 200 if ok else 409,
+                           {"ok": ok, **({} if ok else {"error": "Already dealt with"})})
+            return
+        try:
+            code = str(json.loads(body or b"{}").get("order_code") or "").strip().upper()
+        except (ValueError, AttributeError):
+            code = ""
+        order = db_cloud.get_book_order(code) if code else None
+        if not order:
+            _json_response(h, 404, {"error": f"No order {code or 'given'}"})
+            return
+        import payment_capture
+        res = payment_capture.attach(cap, order, None)
+        _json_response(h, 200 if res.get("ok") else 409, res)
+    except Exception as exc:
+        logger.error("capture %s error: %s", action, exc)
         _json_response(h, 500, {"error": str(exc)})
 
 

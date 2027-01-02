@@ -277,7 +277,7 @@ def _handle_web_book_proof(h, body: bytes) -> None:
         return
     report("webbook.proof", True, "payment screenshots are being stored")
     # One ledger row per screenshot, so an earlier proof is never overwritten.
-    db_cloud.add_book_payment(code, url)
+    payment = db_cloud.add_book_payment(code, url)
     db_cloud.update_book_order(code, status="payment_review",
                                payment_collected_by="pending",
                                payment_proof_url=url)
@@ -286,6 +286,10 @@ def _handle_web_book_proof(h, body: bytes) -> None:
     _alert_staff(code, {"name": order.get("name"), "copies": copies},
                  _due(order), "screenshot")
     _json_response(h, 200, {"ok": True, "order_code": code})
+    # Answered first: reading the picture takes seconds the customer need not wait.
+    import payment_capture
+    payment_capture.capture_for_order(order, payment, "website",
+                                      content=content, mime=mime, url=url)
 
 
 def _handle_web_book_order(h, body: bytes) -> None:
@@ -371,7 +375,8 @@ def _handle_web_book_payment(h, body: bytes) -> None:
                 "save", code)
         return
     # The pending ledger row puts it under "Payments to verify" in admin.
-    if not db_cloud.add_book_payment(code, None):
+    payment = db_cloud.add_book_payment(code, None)
+    if not payment:
         report("webbook.save", False,
                f"{code} has payment ref {ref} but no ledger row — it will not show "
                f"under Payments to verify. Check it in admin.")
@@ -382,3 +387,5 @@ def _handle_web_book_payment(h, body: bytes) -> None:
     note_outcome("ok")
     _alert_staff(code, {"name": order.get("name"), "copies": copies}, _due(order), ref)
     _json_response(h, 200, {"ok": True, "order_code": code})
+    import payment_capture
+    payment_capture.capture_for_order(order, payment, "website", text=ref)

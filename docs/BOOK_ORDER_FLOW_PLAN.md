@@ -407,3 +407,20 @@ listed only withdrawn titles. All of them now go through
 
 **All phases are built.** Still open: one test payment to confirm that `tr`
 survives to the daily statement. That round-trip cannot be checked from code.
+
+## Payment and order capture (`payment_capture.py`)
+
+Anu, the shop (`BOOK_ALERT_PHONE`) and customers send screenshots and payment
+messages. Each becomes a `payment_captures` row (SCHEMA v47): transaction number,
+amount, date, payer, payee, order details, warnings.
+
+- **Customer:** the order is known; details go into Anu's check message and admin.
+- **Anu / shop, payment:** matched by order code, then by a transaction number already
+  sent, then by phone. Otherwise the sender picks from a list. Name or amount alone
+  never decides. Not placed: admin, "Payments not matched to an order".
+- **Anu / shop, order screenshot:** shown for a yes/no. Anu's are teacher orders
+  (confirmed unpaid); the shop's wait for payment.
+- **Anything else in a picture** from them is still a print job.
+
+A person always decides whether money was received. Images are read by Claude; if that
+fails the picture is still saved, and `capture.read` alerts.

@@ -10,6 +10,7 @@ whatsapp_bot.py can swap backends transparently.
 """
 
 import os
+import re
 import logging
 from datetime import datetime, timezone, timedelta
 
@@ -3462,6 +3463,97 @@ def book_amount_paid(order_code: str) -> float:
     except Exception as exc:
         logger.error("book_amount_paid error for %s: %s", order_code, exc)
         return 0.0
+
+
+# ── payment_captures: what was read from screenshots and messages ─────────────
+# Schema: SCHEMA_v47_payment_captures.sql
+
+def add_payment_capture(row: dict) -> dict:
+    """Insert one capture. Returns the row, or {} on error."""
+    try:
+        res = _client().table("payment_captures").insert(row).execute()
+        return res.data[0] if res.data else {}
+    except Exception as exc:
+        logger.error("add_payment_capture error: %s", exc)
+        return {}
+
+
+def update_payment_capture(capture_id, **fields) -> bool:
+    try:
+        _client().table("payment_captures").update(fields).eq("id", capture_id).execute()
+        return True
+    except Exception as exc:
+        logger.error("update_payment_capture error for %s: %s", capture_id, exc)
+        return False
+
+
+def claim_payment_capture(capture_id, from_states: tuple, to_state: str) -> bool:
+    """Move a capture on, only if it is still in one of `from_states`. False means
+    somebody already dealt with it (or the write failed), so do nothing more."""
+    try:
+        res = (_client().table("payment_captures").update({"state": to_state})
+               .eq("id", capture_id).in_("state", list(from_states)).execute())
+        return bool(res.data)
+    except Exception as exc:
+        logger.error("claim_payment_capture error for %s: %s", capture_id, exc)
+        return False
+
+
+def get_payment_capture(capture_id) -> dict:
+    try:
+        res = (_client().table("payment_captures").select("*")
+               .eq("id", capture_id).limit(1).execute())
+        return res.data[0] if res.data else {}
+    except Exception as exc:
+        logger.error("get_payment_capture error for %s: %s", capture_id, exc)
+        return {}
+
+
+def find_captures_by_txn(txns: list[str]) -> list:
+    """Captures carrying any of these transaction numbers, oldest first. Raises on
+    a failed read: [] has to mean "not used before", not "could not check"."""
+    vals = ",".join(re.sub(r"[^A-Za-z0-9]", "", t) for t in txns)
+    res = (_client().table("payment_captures").select("*")
+           .or_(f"utr.in.({vals}),app_txn_id.in.({vals})")
+           .neq("state", "dismissed").order("id").execute())
+    return res.data or []
+
+
+def captures_for_payments(payment_ids: list) -> dict:
+    """{book_payments.id: [captures]}. Raises on a failed read."""
+    if not payment_ids:
+        return {}
+    res = (_client().table("payment_captures").select("*")
+           .in_("payment_id", payment_ids).order("id").execute())
+    out: dict = {}
+    for c in res.data or []:
+        out.setdefault(c["payment_id"], []).append(c)
+    return out
+
+
+def unmatched_payment_captures(limit: int = 100) -> list:
+    """Payments no order has been found for, newest first. Raises on a failed read."""
+    res = (_client().table("payment_captures").select("*")
+           .eq("state", "unmatched").order("id", desc=True).limit(limit).execute())
+    return res.data or []
+
+
+def payable_book_orders(limit: int = 100) -> list:
+    """Orders with money still owed, newest first. Raises on a failed read."""
+    res = (_client().table("book_orders").select("*")
+           .in_("status", ["awaiting_payment", "payment_review", "partially_paid"])
+           .order("created_at", desc=True).limit(limit).execute())
+    return res.data or []
+
+
+def book_orders_by_phone_tail(tail: str) -> list:
+    """Orders whose WhatsApp or contact number ends in these 10 digits."""
+    if not re.fullmatch(r"\d{10}", tail or ""):
+        return []
+    res = (_client().table("book_orders").select("*")
+           .or_(f"phone.like.*{tail},contact_phone.like.*{tail}")
+           .order("created_at", desc=True).limit(20).execute())
+    return res.data or []
 
 
 # ── notes marketplace ─────────────────────────────────────────────────────────
