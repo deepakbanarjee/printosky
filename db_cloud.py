@@ -2088,6 +2088,51 @@ def get_active_book_order(phone: str) -> dict:
         return {}
 
 
+def get_unpaid_book_order(phone: str) -> dict:
+    """Most recent order from this phone that still owes money, or {}.
+
+    get_active_book_order stops at 'partially_paid', which was fine while
+    nothing shipped before it was paid. A teacher's order goes out on her word
+    and is often dispatched — sometimes delivered — before the customer pays,
+    and their payment screenshot then matched no order at all: it fell through
+    to print-job intake, the money never reached book_payments, and the balance
+    was still counted against Divya's commission at settlement.
+
+    Only 'pending' orders qualify: if Divya or the shop already took the cash,
+    a screenshot from the customer is not what settles it.
+    """
+    try:
+        rows = (
+            _client().table("book_orders")
+            .select("*")
+            .eq("phone", phone)
+            .eq("payment_collected_by", "pending")
+            .not_.in_("status", ["cancelled", "rejected", "collecting"])
+            .order("created_at", desc=True)
+            .limit(10)
+            .execute()
+        ).data or []
+    except Exception as exc:
+        logger.error("get_unpaid_book_order error for %s: %s", phone, exc)
+        return {}
+    if not rows:
+        return {}
+    try:
+        paid = book_amounts_paid([r.get("order_code") for r in rows])
+    except Exception as exc:
+        # Can't tell what is paid. Take the newest pending order rather than
+        # dropping the screenshot: every one is verified by hand anyway, so a
+        # proof on an already-paid order is a wasted glance, while a proof on no
+        # order at all is a payment nobody ever sees.
+        logger.error("get_unpaid_book_order: paid lookup failed for %s: %s", phone, exc)
+        return rows[0]
+    for row in rows:                       # newest first
+        owed = float(row.get("grand_total") or 0) - paid.get(row.get("order_code"), 0.0)
+        if owed > 0.01:
+            return row
+    return {}
+
+
 def get_dispatched_book_order(phone: str) -> dict:
     """Return the most recent dispatched/delivered book order for this phone, or {}.
 
@@ -2191,6 +2236,26 @@ def list_book_orders(status: str | None = None, limit: int = 100,
         if strict:
             raise
         return []
+
+
+def list_fulfillable_book_orders(limit: int = 200, strict: bool = False) -> list:
+    """Orders cleared to pick, pack and ship, newest first.
+
+    'confirmed' means paid, so it is the normal answer. The exception is the
+    teacher stream: those ship on Divya's word before any money arrives (see
+    DIVYA_TRUST_STATUSES), and leaving them out would mean the pick list, the
+    courier slips and the manifest importer all quietly stopped seeing the
+    orders that are supposed to go out fastest.
+
+    One helper so the pick list, the slips and the importer cannot disagree
+    about what is shippable.
+    """
+    orders = list_book_orders(status="confirmed", limit=limit, strict=strict)
+    for status in DIVYA_TRUST_STATUSES:
+        orders += [o for o in list_book_orders(status=status, limit=limit,
+                                               source="divya", strict=strict)]
+    orders.sort(key=lambda o: str(o.get("created_at") or ""), reverse=True)
+    return orders
 
 
 # PostgREST returns at most this many rows however many are asked for, and does
@@ -2460,6 +2525,13 @@ def create_replacement_order(order_code: str, parent_order_code: str,
 
 # Statuses that count as a real (sold) order for the Divya commission ledger.
 DIVYA_LEDGER_STATUSES = ("confirmed", "dispatched", "delivered")
+
+# A teacher-forwarded order ships on the teacher's word, before any money is in,
+# so it sits at 'awaiting_payment' while it is picked, packed and couriered.
+# The books have left the shop, so it belongs on the settlement statement from
+# the moment it is created — waiting for 'confirmed' would hide exactly the
+# orders the statement exists to chase.
+DIVYA_TRUST_STATUSES = ("awaiting_payment", "payment_review", "partially_paid")
 
 
 def _referral_code_for(phone: str) -> str:
@@ -2986,15 +3058,21 @@ def divya_ledger(include_settled: bool = False,
     (ISO-8601 strings — used for daily/weekly/monthly summaries). Returns
     headline totals, the full `orders` list for the period (for CSV/PDF export),
     and the `unsettled` subset tagged with who owes whom:
-        * payment_collected_by in ('oxygen','pending') -> Oxygen owes Divya the
-          commission.
-        * payment_collected_by == 'divya'              -> Divya owes Oxygen
+        * payment_collected_by == 'oxygen'  -> Oxygen owes Divya the commission.
+        * payment_collected_by == 'divya'   -> Divya owes Oxygen
           (grand_total - commission).
+        * payment_collected_by == 'pending' -> the customer was asked to pay and
+          has not, or not in full. The books shipped on Divya's word, so the
+          shortfall is recovered from her commission: her entry is
+          `commission - outstanding`, and flips to "she owes" once the
+          shortfall passes what she earned on it.
     `net` > 0 means Divya pays Oxygen; < 0 means Oxygen pays Divya.
     """
     empty = {"total_orders": 0, "total_books": 0, "total_commission": 0.0,
              "oxygen_owes_divya": 0.0, "divya_owes_oxygen": 0.0, "net": 0.0,
              "books_taken": 0, "books_cost": 0.0,
+             "total_billed": 0.0, "total_paid": 0.0, "total_outstanding": 0.0,
+             "recovered_from_commission": 0.0, "unpaid_orders": 0,
              "orders": [], "unsettled": []}
     from book_catalog import is_divya_phone
     try:
@@ -3002,8 +3080,8 @@ def divya_ledger(include_settled: bool = False,
             _client().table("book_orders")
             .select("order_code,name,phone,items,grand_total,commission,"
                     "payment_collected_by,delivery_method,divya_settled,status,"
-                    "created_at,via_divya,is_replacement")
-            .in_("status", list(DIVYA_LEDGER_STATUSES))
+                    "created_at,via_divya,is_replacement,source")
+            .in_("status", list(DIVYA_LEDGER_STATUSES) + list(DIVYA_TRUST_STATUSES))
         )
         if date_from:
             q = q.gte("created_at", date_from)
@@ -3014,11 +3092,25 @@ def divya_ledger(include_settled: bool = False,
         logger.error("divya_ledger error: %s", exc)
         return empty
 
+    # A trust status only belongs here for a teacher-forwarded order. Every
+    # other stream sits at 'awaiting_payment' before it has sold anything, and
+    # counting those would add carts to the teacher's book count.
+    rows = [r for r in rows
+            if (r.get("status") or "") not in DIVYA_TRUST_STATUSES
+            or (r.get("source") or "") == "divya"]
+
+    # What has actually arrived against each order. Raises rather than
+    # defaulting to zero: see book_amounts_paid.
+    paid_by_code = book_amounts_paid([r.get("order_code") for r in rows])
+
     total_books = total_commission = 0
     oxygen_owes = divya_owes = 0.0
     books_taken = 0
     books_cost = 0.0
     total_orders = 0
+    total_billed = total_paid = total_outstanding = 0.0
+    recovered = 0.0
+    unpaid_orders = 0
     orders, unsettled = [], []
     for r in rows:
         # Free/goodwill reships carry no revenue or commission — never a ledger entry.
@@ -3062,16 +3154,39 @@ def divya_ledger(include_settled: bool = False,
         total_books += books
         total_commission += comm
         collected = r.get("payment_collected_by") or "oxygen"
+        amount_paid = float(paid_by_code.get(r.get("order_code"), 0.0))
+        outstanding = 0.0
+        total_billed += gt
         if collected == "divya":
+            # She holds the customer's cash: she owes it less her commission.
             amount, direction = gt - comm, "divya_owes_oxygen"
-        else:  # 'oxygen' or 'pending'
+            total_paid += gt
+        elif collected == "pending":
+            # Nobody has collected. The books went out on her word, so the
+            # shortfall comes off what she earned; a shortfall larger than her
+            # commission leaves her owing the difference.
+            outstanding = max(0.0, gt - amount_paid)
+            total_paid += amount_paid
+            total_outstanding += outstanding
+            if outstanding:
+                unpaid_orders += 1
+            recovered += min(comm, outstanding)
+            net_amount = comm - outstanding
+            if net_amount >= 0:
+                amount, direction = net_amount, "oxygen_owes_divya"
+            else:
+                amount, direction = -net_amount, "divya_owes_oxygen"
+        else:  # 'oxygen' — the shop took the money
             amount, direction = comm, "oxygen_owes_divya"
+            total_paid += gt
         entry = {
             "order_code":   r.get("order_code"),
             "name":         r.get("name"),
             "books":        books,
             "grand_total":  gt,
             "commission":   comm,
+            "paid":         amount_paid if collected == "pending" else gt,
+            "outstanding":  outstanding,
             "collected_by": collected,
             "direction":    direction,
             "amount":       amount,
@@ -3095,6 +3210,13 @@ def divya_ledger(include_settled: bool = False,
         "net":               divya_owes - oxygen_owes,
         "books_taken":       books_taken,
         "books_cost":        float(books_cost),
+        # The money side of the same orders, so the statement can show how the
+        # commission figure was arrived at instead of just asserting it.
+        "total_billed":       round(total_billed, 2),
+        "total_paid":         round(total_paid, 2),
+        "total_outstanding":  round(total_outstanding, 2),
+        "recovered_from_commission": round(recovered, 2),
+        "unpaid_orders":      unpaid_orders,
         "orders":            orders,
         "unsettled":         unsettled,
     }
@@ -3465,6 +3587,35 @@ def book_amount_paid(order_code: str) -> float:
         return 0.0
 
 
+def book_amounts_paid(order_codes) -> dict:
+    """{order_code: verified total} for many orders in one query.
+
+    The settlement statement needs the paid total for every order in a period.
+    One call per order turned a 60-order month into 60 round trips, which on a
+    Vercel cold start is slower than the function is allowed to live.
+
+    Raises on a failed read. A statement is money: a zero that really means
+    "the query failed" would dock the teacher for payments that did arrive.
+    """
+    codes = [c for c in (order_codes or []) if c]
+    if not codes:
+        return {}
+    paid: dict[str, float] = {c: 0.0 for c in codes}
+    # PostgREST caps the rows it returns and does not say it truncated, so page.
+    for start in range(0, len(codes), 200):
+        chunk = codes[start:start + 200]
+        rows = _all_rows(lambda: (
+            _client().table("book_payments").select("order_code,amount")
+            .in_("order_code", chunk).eq("status", "verified")
+            .order("id")          # unique: a non-unique sort can skip a page
+        ))
+        for row in rows:
+            code = row.get("order_code")
+            if code in paid:
+                paid[code] += float(row.get("amount") or 0)
+    return paid
+
+
 # ── payment_captures: what was read from screenshots and messages ─────────────
 # Schema: SCHEMA_v47_payment_captures.sql
 
@@ -3539,11 +3690,26 @@ def unmatched_payment_captures(limit: int = 100) -> list:
 
 
 def payable_book_orders(limit: int = 100) -> list:
-    """Orders with money still owed, newest first. Raises on a failed read."""
+    """Orders with money still owed, newest first. Raises on a failed read.
+
+    Includes teacher-forwarded orders that have already shipped and still owe:
+    those go out on Divya's word before payment (DIVYA_TRUST_STATUSES), so a
+    customer paying late is paying against a dispatched or delivered parcel. Left
+    out, their payment matches no order, and the balance is recovered from her
+    commission for money that did arrive.
+    """
     res = (_client().table("book_orders").select("*")
            .in_("status", ["awaiting_payment", "payment_review", "partially_paid"])
            .order("created_at", desc=True).limit(limit).execute())
-    return res.data or []
+    orders = res.data or []
+    shipped = (_client().table("book_orders").select("*")
+               .eq("source", "divya").in_("status", ["dispatched", "delivered"])
+               .order("created_at", desc=True).limit(limit).execute()).data or []
+    paid = book_amounts_paid([o.get("order_code") for o in shipped])
+    orders += [o for o in shipped
+               if float(o.get("grand_total") or 0) - paid.get(o.get("order_code"), 0.0) > 0.01]
+    orders.sort(key=lambda o: str(o.get("created_at") or ""), reverse=True)
+    return orders[:limit]
 
 
 def book_orders_by_phone_tail(tail: str) -> list:

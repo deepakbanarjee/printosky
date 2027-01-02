@@ -682,7 +682,7 @@ def _handle_admin_import_manifest(h, body) -> None:
             return
 
         from courier_ai import parse_manifest, match_rows
-        from db_cloud import list_book_orders
+        from db_cloud import list_fulfillable_book_orders
 
         parsed = parse_manifest(f["data"], mime)
         rows = parsed.get("rows") or []
@@ -691,7 +691,7 @@ def _handle_admin_import_manifest(h, body) -> None:
             _json_response(h, 422, {"error": "Could not read any parcels from the file"})
             return
 
-        orders = [o for o in list_book_orders(status="confirmed", limit=300)
+        orders = [o for o in list_fulfillable_book_orders(limit=300)
                   if not o.get("dispatched_at")]
         res = match_rows(rows, orders)
 
@@ -1086,13 +1086,21 @@ def _handle_admin_book_order_create(h, body) -> None:
             return
         _json_response(h, 200, {"ok": True, "order_code": code, "grand_total": grand,
                                 "unpaid": status == "awaiting_payment"})
-        # Send the full-amount payment QR when payment is still pending.
+        # Send the full-amount payment QR when payment is still pending. A phone
+        # customer has usually never messaged the Printosky number, so this ask
+        # is the one most likely to be silently dropped — _request_payment
+        # alerts when it is, rather than leaving a warning in the log.
         if not handed_over and payment_collected_by == "pending":
             try:
                 import book_bot
-                book_bot._send_qr(phone, row)
+                book_bot._request_payment(code, phone, row, grand,
+                                          who="a counter / phone order")
             except Exception as qr_exc:
-                logger.warning("walk-in QR send failed for %s: %s", code, qr_exc)
+                logger.error("walk-in payment request failed for %s: %s", code, qr_exc)
+                from ops_watchdog import report
+                report("books.payment_request", False,
+                       f"could not ask +{phone} to pay ₹{grand:.0f} for {code}: "
+                       f"{qr_exc}. Nobody has asked this customer for the money.")
     except Exception as exc:
         logger.error("book-order create error: %s", exc)
         _json_response(h, 500, {"error": str(exc)})
@@ -1160,10 +1168,10 @@ def _handle_admin_dispatch_sheet(h) -> None:
         _json_response(h, 403, {"error": "Unauthorized"})
         return
     try:
-        from db_cloud import list_book_orders
+        from db_cloud import list_fulfillable_book_orders
         from datetime import datetime, timezone
 
-        orders = list_book_orders(status="confirmed", limit=200)
+        orders = list_fulfillable_book_orders(limit=200)
         undispatched = [o for o in orders if not o.get("dispatched_at")]
         # A packed order is waiting for the courier: keep it OFF the pick list so
         # it can't be re-picked and shipped twice, but surface it as a reminder so

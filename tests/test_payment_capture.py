@@ -39,7 +39,7 @@ class DB:
     def get_book_order(self, c): return dict(self.orders.get(c) or {})
     def update_book_order(self, c, **f): self.orders[c].update(f); return True
     def payable_book_orders(self, limit=100):
-        return [dict(o) for o in self.orders.values() if o["status"] in pc.PAYABLE]
+        return [dict(o) for o in self.orders.values() if pc._still_owed(o)]
     def book_orders_by_phone_tail(self, t):
         return [dict(o) for o in self.orders.values() if o["phone"].endswith(t)]
     def find_book_order_by_payment_ref(self, r):
@@ -98,9 +98,17 @@ def w(monkeypatch):
                         lambda p, m, b, header=None: sent.append((p, m, [x[0] for x in b])))
     monkeypatch.setattr(bb, "_send_list", lambda p, m, t, rows, header=None, section_title="":
                         sent.append((p, m, [r["id"] for r in rows])))
+    qr = []
+    # The teacher path now asks the customer to pay, so the suite must not let
+    # a real QR reach Meta.
+    monkeypatch.setattr(bb, "_send_qr",
+                        lambda p, o, caption=None, amount=None:
+                        qr.append((p, amount)) or True)
+    monkeypatch.setattr(bb, "report", lambda *a, **k: None)
     monkeypatch.setattr(pc, "report", lambda *a, **k: None)
     monkeypatch.setattr(pc, "_odd_reference", lambda d, today=None: False)
     db.sent = sent
+    db.qr = qr
     db.see = lambda d: monkeypatch.setattr(pc, "read_image", lambda c, m: dict(d))
     db.parse = lambda d: monkeypatch.setattr(anu_parser, "parse_order_message", lambda t: dict(d))
     return db
@@ -320,13 +328,20 @@ def test_shop_order_waits_for_payment(w):
         "awaiting_payment", "919446708675", {"aksharathelicham": 2})
 
 
-def test_anu_order_still_prints_without_payment(w):
+def test_anu_order_still_prints_but_asks_for_the_money(w):
+    """It ships on Divya's word, and no longer reads as paid while it waits.
+
+    'confirmed' means the money is in. Stamping it here wrote off the whole
+    amount as revenue and nobody was ever asked to pay; an unpaid balance now
+    comes off Divya's commission on the settlement statement instead.
+    """
     w.see(shot(kind="order", order_text="Sheeja..."))
     w.parse(ORDER)
     send_image(ANU)
     bb.handle_verifier_reply(ANU, "capo_1")
     (o,) = w.orders.values()
-    assert o["status"] == "confirmed" and o["source"] == "divya"
+    assert o["status"] == "awaiting_payment" and o["source"] == "divya"
+    assert w.qr == [(o["phone"], o["grand_total"])]   # the customer was asked
 
 
 def test_order_and_payment_in_one_picture(w):
@@ -392,3 +407,26 @@ def test_reader_returns_clean_details(monkeypatch):
 def test_reader_failures_are_said_not_guessed(monkeypatch, kw):
     _fake_sdk(monkeypatch, **kw)
     assert set(pc.read_image(b"x", "image/png")) == {"error"}
+
+
+def test_a_late_payment_on_a_shipped_teacher_order_is_counted(w):
+    """It shipped on Divya's word; paying late must still reach book_payments.
+
+    Noted-but-not-counted was the old behaviour, and it left the balance to be
+    recovered from her commission for money the customer had actually sent.
+    """
+    o = w.order(status="dispatched", source="divya", amount_paid=0)
+    w.see(shot(order_code=CODE))
+    send_image(ANU)
+    assert w.caps[1]["order_code"] == CODE
+    assert [p["order_code"] for p in w.pays.values()] == [CODE]   # a real payment row
+    assert w.orders[CODE]["status"] == "dispatched"               # still shipped
+    assert w.sent[-1][2][0] == "pf_1"                             # Anu asked Full/Part
+
+
+def test_a_shipped_order_with_nothing_owing_is_only_noted(w):
+    o = w.order(status="delivered", source="divya", amount_paid=325.0)
+    w.see(shot(order_code=CODE))
+    send_image(ANU)
+    assert not w.pays                                    # nothing to add
+    assert "nothing else changes" in w.sent[-1][1]

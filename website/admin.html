@@ -7212,17 +7212,49 @@ async function loadDivyaLedger() {
 function _divyaWhoLabel(o) {
   return o.collected_by === 'divya_own_use' ? 'own use'
     : o.collected_by === 'divya' ? 'she collected'
-    : o.collected_by === 'pending' ? 'pending' : 'we collected';
+    : o.collected_by === 'pending' ? 'not collected' : 'we collected';
+}
+
+// The money side of the statement, in one place so the screen, the copied text,
+// the CSV and the PDF cannot quote different figures to the same person.
+// A teacher's order ships before it is paid; an unpaid balance is recovered
+// from her commission, so the statement has to show what was billed, what came
+// in, and what is still out — not just the commission it ends up with.
+function _divyaMoneyLines(d) {
+  const lines = [
+    ['Billed on her orders', d.total_billed],
+    ['Received from customers', d.total_paid],
+    ['Still unpaid', d.total_outstanding],
+  ];
+  if (d.recovered_from_commission) {
+    lines.push(['Recovered from commission', d.recovered_from_commission]);
+  }
+  return lines;
+}
+
+function _divyaUnpaidNote(d) {
+  if (!d.unpaid_orders) return '';
+  const beyond = (d.total_outstanding || 0) - (d.recovered_from_commission || 0);
+  let note = `${d.unpaid_orders} order(s) still unpaid (₹${d.total_outstanding}): `
+           + `₹${d.recovered_from_commission} comes off her commission`;
+  note += beyond > 0
+    ? `, and ₹${beyond.toFixed(2).replace(/\.00$/, '')} is owed beyond it.`
+    : '.';
+  return note;
 }
 
 function _divyaStatementText(d) {
   const lines = ['📊 DIVYA TEACHER — SETTLEMENT',
     `Period: ${d._label || 'All time'}`,
-    `Books sold via Divya: ${d.total_books}   →  Commission: ₹${d.total_commission}`,
-    `Books taken by Divya (own use): ${d.books_taken}   →  Cost: ₹${d.books_cost}`, '',
-    `Oxygen owes Divya (we collected):  ₹${d.oxygen_owes_divya}`,
-    `Divya owes Oxygen (she collected + own use): ₹${d.divya_owes_oxygen}`,
-    '──────────────────────────'];
+    `Books sold via Divya: ${d.total_books}   →  Commission earned: ₹${d.total_commission}`,
+    `Books taken by Divya (own use): ${d.books_taken}   →  Cost: ₹${d.books_cost}`, ''];
+  _divyaMoneyLines(d).forEach(([label, value]) => lines.push(`${label}: ₹${value}`));
+  const unpaidNote = _divyaUnpaidNote(d);
+  if (unpaidNote) lines.push(unpaidNote);
+  lines.push('',
+    `Oxygen owes Divya:  ₹${d.oxygen_owes_divya}`,
+    `Divya owes Oxygen (incl. own use + unpaid): ₹${d.divya_owes_oxygen}`,
+    '──────────────────────────');
   const net = d.net;
   lines.push(net > 0 ? `NET: Divya pays Oxygen ₹${net}`
     : net < 0 ? `NET: Oxygen pays Divya ₹${Math.abs(net)}`
@@ -7232,7 +7264,8 @@ function _divyaStatementText(d) {
     d.unsettled.forEach(o => {
       const who = _divyaWhoLabel(o);
       const owe = o.direction === 'divya_owes_oxygen' ? `she owes ₹${o.amount}` : `we owe ₹${o.amount}`;
-      lines.push(`• ${o.order_code}  ${o.books}bk  ₹${o.grand_total}  ${who}  → ${owe}`);
+      const short = o.outstanding ? `  unpaid ₹${o.outstanding}` : '';
+      lines.push(`• ${o.order_code}  ${o.books}bk  ₹${o.grand_total}${short}  ${who}  → ${owe}`);
     });
   }
   return lines.join('\n');
@@ -7247,26 +7280,35 @@ function renderDivyaStatement(d) {
   const rows = (d.unsettled || []).map(o => {
     const who = _divyaWhoLabel(o);
     const owe = o.direction === 'divya_owes_oxygen' ? `she owes ₹${o.amount}` : `we owe ₹${o.amount}`;
+    const short = o.outstanding
+      ? `<span style="color:#b91c1c;font-weight:600">₹${o.outstanding}</span>` : '—';
     return `<tr>
       <td style="font-family:var(--mono);font-size:.72rem">${o.order_code}</td>
       <td style="text-align:center">${o.books}</td>
       <td style="text-align:right">₹${o.grand_total}</td>
+      <td style="text-align:right">₹${o.paid == null ? o.grand_total : o.paid}</td>
+      <td style="text-align:right">${short}</td>
       <td style="font-size:.72rem">${who}</td>
       <td style="text-align:right;font-weight:600">${owe}</td>
       <td style="text-align:center"><button class="ctrl-btn" style="padding:2px 8px;font-size:.7rem" onclick="settleDivya('${o.order_code}')">✓ Settle</button></td>
     </tr>`;
   }).join('');
+  const moneyRow = _divyaMoneyLines(d)
+    .map(([label, value]) => `${label}: <strong>₹${value}</strong>`).join(' · ');
+  const unpaidNote = _divyaUnpaidNote(d);
   body.innerHTML = `
     <div style="display:grid;gap:4px;font-size:.9rem;margin-bottom:10px">
       <div style="font-size:.78rem;color:#666">Period: <strong>${d._label || 'All time'}</strong> · ${d.total_orders} order(s)</div>
-      <div>Books sold via Divya: <strong>${d.total_books}</strong> · Commission accrued: <strong>₹${d.total_commission}</strong></div>
+      <div>Books sold via Divya: <strong>${d.total_books}</strong> · Commission earned: <strong>₹${d.total_commission}</strong></div>
       <div>Books taken by Divya (own use): <strong>${d.books_taken}</strong> · Cost: <strong>₹${d.books_cost}</strong></div>
+      <div style="font-size:.82rem;color:#444">${moneyRow}</div>
+      ${unpaidNote ? `<div style="font-size:.82rem;color:#b91c1c">⚠ ${unpaidNote}</div>` : ''}
       <div>Oxygen owes Divya: <strong>₹${d.oxygen_owes_divya}</strong> · Divya owes Oxygen: <strong>₹${d.divya_owes_oxygen}</strong></div>
       <div style="font-size:1rem;margin-top:4px;padding:6px 10px;background:#fef3c7;border-radius:6px">NET: ${netLabel}</div>
     </div>
     ${rows ? `<table style="width:100%;border-collapse:collapse;font-size:.8rem">
       <thead><tr style="text-align:left;color:#777;border-bottom:1px solid #eee">
-        <th>Order</th><th style="text-align:center">Bk</th><th style="text-align:right">Total</th><th>Who</th><th style="text-align:right">Owed</th><th></th>
+        <th>Order</th><th style="text-align:center">Bk</th><th style="text-align:right">Billed</th><th style="text-align:right">Paid</th><th style="text-align:right">Unpaid</th><th>Who</th><th style="text-align:right">Owed</th><th></th>
       </tr></thead><tbody>${rows}</tbody></table>`
     : '<div style="color:#15803d;padding:8px">Everything is settled — nothing outstanding. 🎉</div>'}
   `;
@@ -7303,20 +7345,27 @@ function _divyaOwesLabel(o) {
 function exportDivyaCSV() {
   const d = window._divyaLedger;
   if (!d) { alert('Load the statement first.'); return; }
-  const rows = [['Order', 'Date', 'Customer', 'Books', 'Grand total', 'Commission', 'Collected by', 'Direction', 'Amount', 'Settled']];
+  const rows = [['Order', 'Date', 'Customer', 'Books', 'Billed', 'Paid', 'Unpaid',
+                 'Commission', 'Collected by', 'Direction', 'Amount', 'Settled']];
   (d.orders || []).forEach(o => rows.push([
     o.order_code, (o.created_at || '').slice(0, 10), o.name || '', o.books,
-    o.grand_total, o.commission, o.collected_by, _divyaOwesLabel(o), o.amount, o.settled ? 'yes' : 'no'
+    o.grand_total, o.paid == null ? o.grand_total : o.paid, o.outstanding || 0,
+    o.commission, o.collected_by, _divyaOwesLabel(o), o.amount, o.settled ? 'yes' : 'no'
   ]));
   rows.push([]);
   rows.push(['Period', d._label || 'All time']);
   rows.push(['Total orders', d.total_orders]);
   rows.push(['Total books', d.total_books]);
-  rows.push(['Total commission', d.total_commission]);
+  rows.push(['Commission earned', d.total_commission]);
   rows.push(['Books taken by Divya (own use)', d.books_taken]);
   rows.push(['Cost of own-use books', d.books_cost]);
+  rows.push(['Billed on her orders', d.total_billed]);
+  rows.push(['Received from customers', d.total_paid]);
+  rows.push(['Still unpaid', d.total_outstanding]);
+  rows.push(['Unpaid orders', d.unpaid_orders]);
+  rows.push(['Recovered from commission', d.recovered_from_commission]);
   rows.push(['Oxygen owes Divya (unsettled)', d.oxygen_owes_divya]);
-  rows.push(['Divya owes Oxygen (unsettled, incl. own use)', d.divya_owes_oxygen]);
+  rows.push(['Divya owes Oxygen (unsettled, incl. own use + unpaid)', d.divya_owes_oxygen]);
   rows.push(['NET (positive = Divya pays Oxygen)', d.net]);
   const csv = rows.map(r => r.map(c => {
     const s = String(c == null ? '' : c);
@@ -7341,6 +7390,8 @@ function exportDivyaPDF() {
     const owe = o.direction === 'divya_owes_oxygen' ? `she owes ₹${o.amount}` : `we owe ₹${o.amount}`;
     return `<tr><td>${o.order_code}</td><td>${(o.created_at || '').slice(0, 10)}</td><td>${(o.name || '').replace(/</g, '&lt;')}</td>
       <td style="text-align:center">${o.books}</td><td style="text-align:right">₹${o.grand_total}</td>
+      <td style="text-align:right">₹${o.paid == null ? o.grand_total : o.paid}</td>
+      <td style="text-align:right">${o.outstanding ? '₹' + o.outstanding : ''}</td>
       <td style="text-align:right">₹${o.commission}</td><td>${_divyaWhoLabel(o)}</td><td>${owe}</td>
       <td style="text-align:center">${o.settled ? '✓' : ''}</td></tr>`;
   }).join('');
@@ -7352,11 +7403,13 @@ function exportDivyaPDF() {
     <body>
       <h1>📊 Divya teacher — settlement</h1>
       <div class="sum">Period: <b>${d._label || 'All time'}</b> · ${d.total_orders} order(s)</div>
-      <div class="sum">Books sold: <b>${d.total_books}</b> · Commission accrued: <b>₹${d.total_commission}</b></div>
+      <div class="sum">Books sold: <b>${d.total_books}</b> · Commission earned: <b>₹${d.total_commission}</b></div>
       <div class="sum">Books taken by Divya (own use): <b>${d.books_taken}</b> · Cost: <b>₹${d.books_cost}</b></div>
+      <div class="sum">${_divyaMoneyLines(d).map(([l, v]) => `${l}: <b>₹${v}</b>`).join(' · ')}</div>
+      ${_divyaUnpaidNote(d) ? `<div class="sum">${_divyaUnpaidNote(d)}</div>` : ''}
       <div class="sum">Oxygen owes Divya: <b>₹${d.oxygen_owes_divya}</b> · Divya owes Oxygen: <b>₹${d.divya_owes_oxygen}</b></div>
       <div class="net">NET: ${netLabel}</div>
-      <table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Bk</th><th>Total</th><th>Comm.</th><th>Collected</th><th>Owed</th><th>Settled</th></tr></thead>
+      <table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Bk</th><th>Billed</th><th>Paid</th><th>Unpaid</th><th>Comm.</th><th>Collected</th><th>Owed</th><th>Settled</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="11" style="text-align:center">No orders in this period.</td></tr>'}</tbody></table>
       <div class="foot">Oxygen Students Paradise · printosky.com · generated ${new Date().toLocaleString()}</div>
       <scr` + `ipt>window.onload=function(){setTimeout(function(){window.print();},150);}</scr` + `ipt>

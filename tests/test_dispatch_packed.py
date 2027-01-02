@@ -94,8 +94,12 @@ PACKED  = {"order_code": "XTR-PACKED-9", "name": "Bina", "items": {"malayalam": 
 
 def test_dispatch_sheet_excludes_packed_and_reminds(patched):
     import db_cloud
+    # Both fixtures are confirmed orders. The sheet also asks for the teacher
+    # orders that ship before payment (db_cloud.DIVYA_TRUST_STATUSES); there are
+    # none here, so those queries come back empty.
     patched.setattr(db_cloud, "list_book_orders",
-                    lambda status=None, limit=200: [dict(TO_PACK), dict(PACKED)])
+                    lambda status=None, limit=200, source=None, strict=False:
+                    [dict(TO_PACK), dict(PACKED)] if status == "confirmed" else [])
     h = _SheetHandler()
     ha._handle_admin_dispatch_sheet(h)
     html = h.html()

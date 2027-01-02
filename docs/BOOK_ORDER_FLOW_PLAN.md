@@ -19,7 +19,7 @@ call, and a teacher forwarding an address. Here is what each can actually sell
 | Stream | Code path | Can it sell Aksharathelicham? | State |
 | --- | --- | --- | --- |
 | Printosky WhatsApp | `book_bot._start` → menu from `bc.BOOK_KEYS` | **No** — `BOOK_KEYS` is the three older titles only | **Paused by default** (`BOOKS_SALE_PAUSED` defaults to `1`, since 31 Dec 2026) |
-| Phone call | none — staff type it in | **Yes**, since #148 | Manual, admin Book Orders page |
+| Phone call | none — staff type it in | **Yes**, since #148 | Manual, admin Book Orders page; a failed payment request now alerts |
 | Teacher forwarding | `bc.parse_anu_order` ORDER template | **No** — the alias table has no `aksharathelicham` entry | Live |
 | Website form | `POST /order/book` → `/order/book/payment` | **Yes** — it is the only title it sells | Live |
 
@@ -39,7 +39,7 @@ place to track already exists. They differ in `source` and in entry status:
 | --- | --- | --- | --- |
 | Website | `website` | `awaiting_payment` → `payment_review` | customer-typed UPI ref, unverified |
 | WhatsApp bot | `whatsapp` | `collecting` → `awaiting_payment` | screenshot to Anu |
-| Teacher / Anu | `divya` | `confirmed` or `delivered` | as the template declares |
+| Teacher / Anu | `divya` | `awaiting_payment` (Payment: pending) or `confirmed` | QR sent to the customer; unpaid balance recovered from commission |
 | Manual (walk-in) | `walk_in` | `confirmed`, `delivered`, or `awaiting_payment` (not paid yet) | as staff declare |
 
 ---
@@ -95,6 +95,27 @@ flowchart LR
 full amount is in — so `confirmed` means *paid*, everywhere. Any new path that
 stamps `confirmed` without money is a revenue overstatement; that is exactly
 what #148 fixed for manual entry.
+
+**The teacher stream was the last path still doing it** (fixed 2027-01-02). It
+created every forwarded order `confirmed`, including the ones the template marks
+`Payment: pending`, and never asked anybody to pay. Now:
+
+- `Payment: pending` creates the order `awaiting_payment` and sends the customer
+  the amount-locked QR. `Payment: divya` / `oxygen` still create `confirmed`,
+  because somebody is holding the cash.
+- It **still ships on Divya's word** — `db_cloud.DIVYA_TRUST_STATUSES` and
+  `list_fulfillable_book_orders()` keep it on the pick list, the courier slips
+  and the manifest importer, and `book_board` shows it as pack-work rather than
+  as a customer to chase.
+- An unpaid balance is **recovered from her commission** on the settlement
+  statement (`divya_ledger`): her line is `commission - outstanding`, and flips
+  to "she owes" once the shortfall passes what she earned on that order.
+- Confirming such an order records `payment_collected_by = 'oxygen'`, because
+  confirming *is* the shop saying the money arrived; otherwise the order and her
+  statement would disagree about the same money.
+- A payment that arrives after dispatch still finds its order
+  (`get_unpaid_book_order`), and does not drag a parcel already with the courier
+  back to a pre-shipping status.
 
 ---
 
