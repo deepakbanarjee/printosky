@@ -1,47 +1,77 @@
-# Handoff — books workstream, 2027-01-01
+# Handoff — book orders, 2 January 2027
 
-Everything below is merged to `main` and deployed to Vercel + Netlify.
-Nothing is in flight. Two PRs went in today; both are closed.
+For a new session to continue from. This file ships in PR #155; if that PR is
+closed, everything below is on `main` and deployed by Vercel and Netlify.
 
----
+## Shipped 1 and 2 January
 
-## What shipped today
+| PR | What |
+|---|---|
+| #152 | Order board, no repeated customer messages, shop number for human help, pre-sale over (full payment only) |
+| #153 | All book payments go to `msqr.printosky@sib`, never Oxygen |
+| #154 | Payment screenshot loop fixed, DTDC question removed, "തുടരൂ" button |
+| #155 | Order and payment details read from screenshots and messages |
 
-### PR #149 → `f3a6422` — catalogue and courier
+## PR #155: how capture works
 
-- **Courier rate changed.** ₹75 for each 1 kg bracket a parcel opens, ₹25 for a
-  book riding inside a bracket already paid for. Bulk discount **on the courier
-  charge only** — 5% from 5 kg, 7.5% from 10 kg. Implemented by weight, not by
-  copy count, which is why the 11th copy bills ₹25 rather than ₹75 (11 × 450 g
-  = 4950 g opens no new bracket). Owner was told; not corrected.
-- **Aksharathelicham (₹250) is the only title on sale.** Aksharamrutham,
-  Vidyamrut and Easy English are withdrawn from every intake path but kept in
-  the catalogue so historical orders still price and render. A withdrawn title
-  is refused *and named*, never quietly swapped for the new edition.
-- **WhatsApp book selling resumed** (`BOOKS_SALE_PAUSED` now defaults open).
+Code: `payment_capture.py`. Table: `payment_captures` (SCHEMA v47), **created in the
+live database on 2 January**. Rules: `docs/BOOK_ORDER_FLOW_PLAN.md`, last section.
 
-### PR #150 → `08767aa` — payment capture
+- Customer payments: details are saved on the order, shown to Anu and in admin.
+- Anu (90720 34907) and the shop (94469 03907) can forward payment screenshots,
+  bank messages and order screenshots. Payments match by order code, then
+  transaction number, then phone; otherwise the sender picks from a list.
+- Anu's orders are teacher orders, confirmed unpaid. The shop's wait for payment.
+- Admin, Book Orders: "Payments not matched to an order".
 
-- **Payee:** `msqr.printosky@sib` (Printosky). Never `bhqr.2323001A@sib`, which is Oxygen.
-- **`upi_intent.py`** — per-order `upi://pay?…&am=…&tr=<order code>`. Amount
-  locked, order code carried. Live on web and WhatsApp.
-- **Website** — tappable *Pay ₹X now* button above a generated QR; payment
-  screenshot accepted as an alternative to the UPI transaction ID.
-- **WhatsApp** — per-order QR at the amount being asked for (the pre-booking
-  path encodes the booking, not the grand total).
-- **`chat_capture.py`** + 📷 **From chat** in admin — staff screenshot a
-  WhatsApp chat, Haiku reads name/phone/address/PIN/copies, the form fills,
-  **staff confirm before anything saves**.
-- **`waba_window.py`** + hourly cron — keeps Anu's 24h WhatsApp window open.
-- **Admin price preview fixed** — it had drifted from the server in five ways.
-  `tests/test_admin_courier_mirror.py` now runs the shipping JS under node
-  against `book_catalog` for every cart, so it cannot drift again.
+### Check first
 
----
+1. **The live reader has never run on a real screenshot.** Tests use a stand-in.
+   Send one from each of: a customer with an unpaid order, Anu, the shop. Then:
+   `select * from payment_captures order by id desc limit 10`
+   and Vercel logs for `payment_capture`. A failure alerts as `capture.read`.
+2. Reading takes a few seconds and allows 25. Watch for webhook timeouts.
+3. Cost: `select count(*), sum(cost_inr) from pb_api_calls where engine = 'payment_capture'`.
 
-## Open items, most important first
+### Known limits
 
-### 1. The store PCs are 107 days behind — nothing shipped today is running in the shop
+- Orders typed or forwarded as text from the shop number are not picked up.
+- A customer's screenshot is read only if their number has an unpaid order.
+- If an order screenshot also shows a payment but lacks the phone or name, the
+  payment must be matched by hand in admin after the order is saved.
+
+## Waiting on the owner
+
+- **Two orders marked paid have made-up looking transaction numbers and are in
+  packing:** XTR-20270102-25294277 (Rs 925, "123456789101") and
+  XTR-20270101-5C64819E (Rs 325, "HHHFGHJK"). Tests, or check the bank?
+- **Payments still to verify:** XTR-20270101-EF5EFFA0 (Rs 600, looks like the owner's
+  test), XTR-20270102-40BE5BD6 (Rs 325, ref 233452378964, which does not look recent),
+  XTR-20270101-E96167CC (ref CICAGIT8WAXKAW). XTR-20270101-F6BA4733 has Rs 225 due.
+- One real payment through the new QR: does it reach Printosky's account, and does
+  the order code show on the bank statement?
+- Which account name does 90720 34907 show in GPay / PhonePe? The bot
+  still offers that number under the QR ("Can't scan?") and for website balances. If
+  it is not a Printosky account, those payments get a "not the Printosky account"
+  warning, and the messages need changing.
+- Optional: the home-delivery warning as one line in the order summary.
+
+## Decisions already made
+
+- Teacher orders stay confirmed without payment ("No, keep as is").
+- Calls 9 to 5; WhatsApp any time, answered in working hours.
+- Each PR merge needs the owner's own go-ahead.
+
+## Noticed, not fixed
+
+- Notes-marketplace replies pass a dict to `_send`.
+- A failed dispatch message is swallowed in `_handle_admin_book_order_dispatch`.
+- Website customers who never messaged the bot may get no WhatsApp messages
+  (24-hour window). Anu's forwards depend on her window too (`waba_window.py`).
+
+## Store PCs (from the 1 January handoff, not rechecked)
+
+### The store PCs are 107 days behind — nothing shipped today is running in the shop
 
 `store_devices` as of 2027-01-01:
 
@@ -77,35 +107,6 @@ Until that happens the shop still sends the **static** QR and quotes the
 **old** courier rate. The website, admin console and Vercel API are unaffected
 — they deploy from `main` and are current.
 
-### 2. One test payment — does `tr` reach the SIB statement?
-
-Pay through the new QR, then check whether the order reference appears on the
-daily statement. This is the gate on ever matching payments to orders
-automatically. Cannot be checked from code. The amount lock is worth having
-either way.
-
-### 3. The live vision call has never run
-
-`chat_capture.read_chat_screenshot` is tested only against a stubbed model —
-there was no `ANTHROPIC_API_KEY` in the build container. Everything around it
-(normalising, refusing, routing, the UI) is covered. Watch the first real
-screenshot.
-
-### 4. Watch for the first WABA window reminder
-
-If Anu gets no nudge within a day or so, check the `ops_alert` template and
-`/cron/waba-window`. The alert it raises when the window has **already** shut
-is the one that matters: it means payment screenshots are silently not
-reaching her.
-
-### 5. Phase 4 of the plan is unbuilt
-
-One board: source column + per-source filters on Book Orders, and a single
-"needs attention" count across streams. See
-`docs/BOOK_ORDER_FLOW_PLAN.md` §8.
-
----
-
 ## Things worth knowing before touching this code
 
 - **QR quiet zone must be ≥ 4 modules.** At 3 the code renders and looks
@@ -117,21 +118,17 @@ One board: source column + per-source filters on Book Orders, and a single
 - **Python's `round()` is banker's rounding; JavaScript's `Math.round` is not.**
   550 × 0.95 = 522.5 → server 522, naive JS 523. `admin.html` has
   `_roundHalfEven` for this.
-- **`anu_parser.BOOK_TITLES` is stale** — it still lists only the three
-  withdrawn titles, so the LLM fallback path cannot produce Aksharathelicham.
-  Noticed but not fixed; out of scope for what was asked.
-- `tests/test_docx_engine_nvidia.py` fails locally with
-  `ModuleNotFoundError: anthropic` — pre-existing, identical on `main`, passes
-  in CI.
+- `tests/test_autoprint_e2e.py::test_full_pipeline_e2e` fails now and then in
+  parallel runs (also on `main`); it passes alone.
+- Staff replies in `book_bot.py` go to `_staff()`: whoever is acting (Anu or the
+  shop), else Anu. Do not send to `VERIFIER_PHONE` directly from that code.
+- `payment_captures` is evidence; `book_payments` is the money. Only a person's
+  Full / Part / Not received moves money.
 
 ## Running the tests
 
 ```bash
 python -m pytest tests/ --ignore=tests/test_browser_admin.py \
-  --ignore=tests/test_browser_mis.py -q --tb=short
+  --ignore=tests/test_browser_mis.py -q --tb=short -n 4 --dist loadfile
 ```
-3655 passing, 103 skipped, 1 pre-existing failure (above).
-
-## Branch
-
-`claude/fervent-franklin-5opczr`, merged and level with `main` at `08767aa`.
+3809 passing, 103 skipped.

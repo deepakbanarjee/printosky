@@ -1822,6 +1822,89 @@ tables:
         nullable: true
         type: text
     rls: true
+  payment_captures:
+    columns:
+      amount:
+        default: null
+        nullable: true
+        type: numeric
+      app:
+        default: null
+        nullable: true
+        type: text
+      app_txn_id:
+        default: null
+        nullable: true
+        type: text
+      created_at:
+        default: now()
+        nullable: false
+        type: timestamp with time zone
+      flags:
+        default: '''[]''::jsonb'
+        nullable: false
+        type: jsonb
+      id:
+        default: null
+        nullable: false
+        type: bigint
+      kind:
+        default: null
+        nullable: false
+        type: text
+      media_url:
+        default: null
+        nullable: true
+        type: text
+      order_code:
+        default: null
+        nullable: true
+        type: text
+      order_details:
+        default: null
+        nullable: true
+        type: jsonb
+      paid_at:
+        default: null
+        nullable: true
+        type: text
+      pay_status:
+        default: null
+        nullable: true
+        type: text
+      payee:
+        default: null
+        nullable: true
+        type: text
+      payer:
+        default: null
+        nullable: true
+        type: text
+      payment_id:
+        default: null
+        nullable: true
+        type: bigint
+      raw_text:
+        default: null
+        nullable: true
+        type: text
+      sender:
+        default: null
+        nullable: true
+        type: text
+      source:
+        default: null
+        nullable: false
+        type: text
+      state:
+        default: '''unmatched''::text'
+        nullable: false
+        type: text
+      utr:
+        default: null
+        nullable: true
+        type: text
+    rls: true
   pb_api_calls:
     columns:
       cache_read_tokens:

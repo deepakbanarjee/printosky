@@ -9,6 +9,7 @@ import re as _re
 import pytest
 
 import book_bot
+import payment_capture
 import book_catalog as bc
 import db_cloud as _dbc
 
@@ -154,7 +155,8 @@ def fake(monkeypatch):
     monkeypatch.setattr(book_bot, "_send_qr",
                         lambda phone, order: (sent["qr"].append(order["order_code"]) or True))
     monkeypatch.setattr(book_bot, "_forward_to_verifier",
-                        lambda order, payment, content, mime: sent["forward"].append((order["order_code"], payment.get("id"))))
+                        lambda order, payment, content, mime, seen="": sent["forward"].append((order["order_code"], payment.get("id"))))
+    monkeypatch.setattr(payment_capture, "capture_for_order", lambda *a, **k: "")
     return db, sent
 
 
