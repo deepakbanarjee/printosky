@@ -3755,9 +3755,9 @@ def _handle_admin_courier_slips(h) -> None:
         return
     try:
         from datetime import datetime, timezone
-        from db_cloud import list_book_orders
+        from db_cloud import list_fulfillable_book_orders
         from dispatch_render import build_courier_slips
-        orders  = list_book_orders(status="confirmed", limit=200)
+        orders  = list_fulfillable_book_orders(limit=200)
         pending = [o for o in orders if not o.get("dispatched_at")]
         # Courier slips must read in English even when the customer gave their
         # name/address in Malayalam. Batch-transliterate; fail soft to originals.

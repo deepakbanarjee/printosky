@@ -73,6 +73,16 @@ def stream_of(order: dict) -> str:
     return source if source in STREAMS else OTHER_STREAM
 
 
+def _ships_on_trust(order: dict) -> bool:
+    """Does this order go out before the money arrives?
+
+    Only the teacher stream does. Kept as one predicate because the board, the
+    pick list and the settlement statement all have to agree about it; the
+    status list it mirrors is db_cloud.DIVYA_TRUST_STATUSES.
+    """
+    return (order.get("source") or "").strip() == "divya"
+
+
 def _parse(ts) -> datetime | None:
     if not ts:
         return None
@@ -121,7 +131,16 @@ def classify(order: dict, now: datetime, *, pending_since=None) -> dict | None:
     if status in _QUIET:
         return None
     if status in ("awaiting_payment", "partially_paid"):
-        return _result(UNPAID, _hours_since(order, now))
+        # A teacher's order ships on her word, so what it needs from the shop is
+        # packing, not chasing. The money is not forgotten: an unpaid balance
+        # goes on the Divya statement and comes off her commission there. Listing
+        # it here as well would put one order in two queues and have staff chase
+        # a customer whose debt is already somebody else's to settle.
+        if not _ships_on_trust(order):
+            return _result(UNPAID, _hours_since(order, now))
+        if order.get("packed_at"):
+            return _result(COURIER, _hours_since(order, now, "packed_at"))
+        return _result(PACK, _hours_since(order, now, "confirmed_at"))
     if status == "confirmed":
         if order.get("packed_at"):
             return _result(COURIER, _hours_since(order, now, "packed_at"))

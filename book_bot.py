@@ -466,6 +466,61 @@ def _send_qr(phone: str, order: dict, caption: str | None = None,
         return False
 
 
+def _request_payment(code: str, phone: str, order: dict, amount: float,
+                     *, who: str = "an order") -> bool:
+    """Ask a customer for `amount` against `code`. Alerts if the ask never lands.
+
+    For orders the shop raises itself — a phone call, a teacher's forward — the
+    customer has usually never messaged the Printosky number. Meta only delivers
+    free-form messages inside 24h of the recipient's last message, and returns
+    success while dropping anything outside it, so this ask can fail in a way
+    that looks exactly like success. An unasked customer does not pay, and on
+    the teacher stream the shortfall comes out of Divya's commission — so a
+    dropped payment request costs somebody real money and must never be a log
+    line nobody reads (docs/FAIL_LOUD.md).
+
+    Returns True only if WhatsApp accepted the message.
+    """
+    check = "books.payment_request"
+    try:
+        # Already logs and returns None on its own failure; the except is only
+        # for an import-time fault, and unknown is handled the same as shut.
+        hours = _dbc.hours_since_last_inbound(phone)
+    except Exception as exc:
+        logger.warning("window check failed for %s, assuming shut: %s", phone, exc)
+        hours = None
+    # Never heard from them, or past the window: the QR will not be delivered.
+    shut = hours is None or hours >= _dbc.WA_SERVICE_WINDOW_HOURS
+    link = ""
+    try:
+        import upi_intent
+        link = upi_intent.build_intent(code, amount)
+    except Exception as exc:
+        # Only the relay hint in the alert below is lost. The same failure stops
+        # the QR being built too, and _order_qr alerts on that with the detail.
+        logger.warning("no pay link for %s to put in the alert: %s", code, exc)
+    relay = (f" Ask them for ₹{amount:.0f} against {code} by phone"
+             + (f", or send this pay link: {link}" if link else "") + ".")
+
+    ok = _send_qr(phone, order, amount=amount)
+    if ok and not shut:
+        report(check, True, "payment requests are reaching customers")
+        return True
+    if ok and shut:
+        # Accepted by Meta, then discarded for being outside the window.
+        why = ("they have never written to the Printosky number"
+               if hours is None else
+               f"they last wrote {hours:.0f}h ago, so the 24h window is shut")
+        report(check, False,
+               f"the payment request for {code} (₹{amount:.0f}, {who}) was sent to "
+               f"+{phone}, but {why} — WhatsApp has most likely dropped it." + relay)
+        return False
+    report(check, False,
+           f"could not send the payment request for {code} (₹{amount:.0f}, {who}) "
+           f"to +{phone}. Nobody has asked this customer for the money." + relay)
+    return False
+
+
 def _cart_line(items: dict) -> str:
     parts = [f"{bc.BOOKS[k]['label'].split(' (')[0]} × {q}"
              for k, q in (items or {}).items() if q and k in bc.BOOKS]
@@ -1820,14 +1875,29 @@ def handle_payment_proof(phone: str, content: bytes, mime_type: str) -> list[str
     order = _dbc.get_active_book_order(phone)
     if not order or order.get("status") not in (
             "awaiting_payment", "payment_review", "partially_paid"):
-        return None
+        # Nothing in the pre-payment states. A teacher's order ships on her word
+        # and is often already dispatched when the customer pays, so look for
+        # any order of theirs that still owes money before giving up — without
+        # this the payment is lost to print-job intake and the balance is still
+        # taken off Divya's commission at settlement.
+        order = _dbc.get_unpaid_book_order(phone)
+        if not order:
+            return None
 
     code = order["order_code"]
     url = _dbc.upload_book_payment_proof(code, content, mime_type)
     # One ledger row per screenshot — earlier proofs are never overwritten.
     payment = _dbc.add_book_payment(code, url or None)
-    _dbc.update_book_order(code, status="payment_review",
-                           payment_proof_url=url or None)
+    # A dispatched or delivered order must not be walked back to payment_review:
+    # the parcel has gone, and the board would re-open it as unshipped work. The
+    # payment row is what Anu verifies; the order's own status only moves while
+    # it is still waiting to ship.
+    if (order.get("status") or "") in ("awaiting_payment", "payment_review",
+                                       "partially_paid"):
+        _dbc.update_book_order(code, status="payment_review",
+                               payment_proof_url=url or None)
+    else:
+        _dbc.update_book_order(code, payment_proof_url=url or None)
     _dbc.save_session(DB, phone, step="book_pay", needs_human=True)
     # Forward THIS screenshot to Anu for full/part validation.
     try:
@@ -2025,8 +2095,19 @@ def send_verifier_reminders(idle_minutes: int = 30, cooldown_hours: int = 3) -> 
 def _handle_anu_order(parsed: dict) -> None:
     """Create a Divya-forwarded order from a parsed ORDER template, reply to Anu.
 
-    Divya's orders print on receipt — they are created as 'confirmed' immediately
-    and never wait for payment. Anu gets a summary + a one-tap Cancel.
+    Divya's orders print on receipt — the books go out on her word, before any
+    money arrives. That is a business decision and it stands; what changed is
+    that the order no longer *claims* to be paid while it waits.
+
+    * Payment: divya / oxygen — somebody has the cash. Created 'confirmed',
+      exactly as before.
+    * Payment: pending — nobody has the cash. Created 'awaiting_payment', and
+      the customer is sent the amount-locked QR for the order. It still ships
+      (see db_cloud.DIVYA_TRUST_STATUSES and list_fulfillable_book_orders), but
+      an unpaid balance now shows on the settlement statement and comes off
+      Divya's commission, instead of being silently written off as revenue.
+
+    Anu gets a summary + a one-tap Cancel either way.
     """
     if not parsed.get("ok"):
         problems = "\n".join(f"• {e}" for e in (parsed.get("errors") or ["Couldn't read the order"]))
@@ -2045,10 +2126,11 @@ def _handle_anu_order(parsed: dict) -> None:
 
     from datetime import datetime
     code = f"XTR-{datetime.now().strftime('%Y%m%d')}-{os.urandom(4).hex().upper()}"
+    unpaid = parsed["payment_collected_by"] == "pending"
     row = _dbc.create_walk_in_order(
         code, parsed["name"], parsed["phone"], parsed["address"], items,
         totals["books_total"], courier, grand,
-        payment_mode="", status="confirmed",
+        payment_mode="", status="awaiting_payment" if unpaid else "confirmed",
         commission=commission, pradeep_commission=pradeep_commission,
         payment_collected_by=parsed["payment_collected_by"],
         delivery_method=deliv, via_divya=True, source="divya",
@@ -2057,23 +2139,17 @@ def _handle_anu_order(parsed: dict) -> None:
         _send_text(VERIFIER_PHONE, "⚠️ Something went wrong saving the order — please try again.")
         return
 
-    pay_label = {"divya":   "Divya collected",
-                 "oxygen":  "Oxygen collected",
-                 "pending": "Pending (we collect)"}.get(parsed["payment_collected_by"],
-                                                        parsed["payment_collected_by"])
-    deliv_label = "Office pickup" if deliv == "xtraa_office" else "Courier"
-    summary = (
-        f"✅ *Order saved & queued:* {code}\n"
-        f"{parsed['name']} · +{parsed['phone']}\n"
-        f"{_cart_line(items)}\n"
-        f"Books ₹{totals['books_total']:.0f}"
-        + (f" + Courier ₹{courier:.0f}" if courier else "")
-        + f" = *₹{grand:.0f}*\n"
-        f"Delivery: {deliv_label}\n"
-        f"Payment: {pay_label}\n"
-        f"Divya commission: ₹{commission:.0f}\n\n"
-        "Printing now — no need to wait for payment. If anything's wrong, tap Cancel."
-    )
+    # Ask the customer for the money. Nothing else in this flow ever did, which
+    # is how an order could ship, be marked confirmed and never be paid.
+    qr_sent = False
+    if unpaid and grand > 0:
+        qr_sent = _request_payment(code, parsed["phone"], row, grand,
+                                   who=f"a teacher-forwarded order for "
+                                       f"{parsed['name'] or 'this customer'}")
+
+    summary = _divya_summary(code, parsed["name"], parsed["phone"], items, courier,
+                             grand, commission, parsed["payment_collected_by"],
+                             deliv, qr_sent=qr_sent)
     _send_buttons(VERIFIER_PHONE, summary, [(f"acanc_{code}", "❌ Cancel order")])
 
 
@@ -2087,8 +2163,28 @@ def _cancel_divya_order(code: str) -> None:
     _send_text(VERIFIER_PHONE, f"🗑️ Cancelled *{code}* — it won't be printed or couriered.")
 
 
+def _divya_payment_tail(unpaid: bool, qr_sent: bool, grand: float) -> str:
+    """What to tell Anu about the money on a teacher-forwarded order.
+
+    She is the one carrying the risk on an unpaid one, so she is told at intake
+    what happens to her commission — not at settlement, weeks later.
+    """
+    if not unpaid:
+        return "Printing now. If anything's wrong, tap Cancel."
+    head = "Printing now — no need to wait for payment.\n"
+    if qr_sent:
+        return (head +
+                f"We've sent the customer a ₹{grand:.0f} payment QR for this order. "
+                f"If it stays unpaid, ₹{grand:.0f} comes off your commission at "
+                f"settlement.\nIf anything's wrong, tap Cancel.")
+    return (head +
+            f"⚠️ We could NOT reach the customer on WhatsApp to ask for ₹{grand:.0f} "
+            f"— please collect it directly. If it stays unpaid, it comes off your "
+            f"commission at settlement.\nIf anything's wrong, tap Cancel.")
+
+
 def _divya_summary(code, name, phone, items, courier, grand, commission,
-                   payment_collected_by, delivery_method) -> str:
+                   payment_collected_by, delivery_method, qr_sent=False) -> str:
     pay_label = {"divya": "Divya collected", "oxygen": "Oxygen collected",
                  "pending": "Pending (we collect)"}.get(payment_collected_by, payment_collected_by)
     deliv_label = "Office pickup" if delivery_method == "xtraa_office" else "Courier"
@@ -2103,21 +2199,28 @@ def _divya_summary(code, name, phone, items, courier, grand, commission,
         f"Delivery: {deliv_label}\n"
         f"Payment: {pay_label}\n"
         f"Divya commission: ₹{commission:.0f}\n\n"
-        "Printing now — no need to wait for payment. If anything's wrong, tap Cancel."
+        + _divya_payment_tail(payment_collected_by == "pending", qr_sent, grand)
     )
 
 
 def _create_divya_confirmed(code, name, phone, address, items,
                             payment_collected_by="pending", delivery_method="courier") -> None:
-    """Create a confirmed Divya order from a clear, complete parse, and ping Anu."""
+    """Create a teacher-forwarded order from a clear, complete parse, and ping Anu.
+
+    Same money rule as _handle_anu_order: an order nobody has collected for is
+    created 'awaiting_payment' and the customer is asked to pay. It still ships
+    on Divya's word; what it no longer does is claim to be paid.
+    """
     totals  = bc.divya_order_terms(phone, items, delivery_method)
     courier = totals["courier"]
     grand   = totals["grand_total"]
     commission = totals["commission"]
     pradeep_commission = totals["pradeep_commission"]
+    unpaid  = payment_collected_by == "pending"
     row = _dbc.create_walk_in_order(
         code, name, phone, address, items, totals["books_total"], courier, grand,
-        payment_mode="", status="confirmed", commission=commission,
+        payment_mode="", status="awaiting_payment" if unpaid else "confirmed",
+        commission=commission,
         pradeep_commission=pradeep_commission,
         payment_collected_by=payment_collected_by, delivery_method=delivery_method,
         via_divya=True, source="divya",
@@ -2125,10 +2228,14 @@ def _create_divya_confirmed(code, name, phone, address, items,
     if not row:
         _send_text(VERIFIER_PHONE, "⚠️ Something went wrong saving the order — please try again.")
         return
+    qr_sent = False
+    if unpaid and grand > 0:
+        qr_sent = _request_payment(code, phone, row, grand,
+                                   who=f"a teacher-forwarded order for {name or 'this customer'}")
     _send_buttons(
         VERIFIER_PHONE,
         _divya_summary(code, name, phone, items, courier, grand, commission,
-                       payment_collected_by, delivery_method),
+                       payment_collected_by, delivery_method, qr_sent=qr_sent),
         [(f"acanc_{code}", "❌ Cancel order")],
     )
 
@@ -2221,6 +2328,8 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
     cust = order.get("phone")
     balance = grand - paid
 
+    shipped = (order.get("status") or "") in ("dispatched", "delivered")
+
     if grand > 0 and paid >= grand:
         res = confirm_book_order(code)            # notifies the customer
         if not res.get("ok"):
@@ -2229,13 +2338,18 @@ def _after_payment_change(code: str, rejected: bool = False) -> None:
                        "please tap Confirm again.")
             return
         over = paid - grand
-        msg = f"✅ *{code}* fully paid (₹{paid:.0f}) — confirmed, customer notified."
+        msg = (f"✅ *{code}* fully paid (₹{paid:.0f}) — "
+               + ("already shipped; nothing left to do."
+                  if res.get("already_shipped") else "confirmed, customer notified."))
         if over > 0:
             msg += f"\n⚠️ Overpaid by ₹{over:.0f}; refund manually."
         _send_text(VERIFIER_PHONE, msg)
         return
 
-    _dbc.update_book_order(code, status="partially_paid" if paid > 0 else "awaiting_payment")
+    # Same reason as confirm_book_order: a part payment on a parcel that has
+    # already gone out must not drag its status back to a pre-shipping one.
+    if not shipped:
+        _dbc.update_book_order(code, status="partially_paid" if paid > 0 else "awaiting_payment")
     if order.get("source") == "website":
         # Full payment only, so a pre-booking's balance is due now as well.
         if cust:
@@ -2707,6 +2821,13 @@ def confirm_book_order(order_code: str) -> dict:
         return {"ok": False, "error": "Order not found"}
     if order.get("status") == "confirmed":
         return {"ok": True, "already_confirmed": True, "order": order}
+    # Already gone out — a teacher's order ships before it is paid, so a late
+    # payment lands here on a dispatched or delivered parcel. Recording it must
+    # not reset the status to 'confirmed': that would put a parcel already with
+    # the courier back on the board as work still to do.
+    if order.get("status") in ("dispatched", "delivered"):
+        return {"ok": True, "already_confirmed": True, "already_shipped": True,
+                "order": order}
     # A web order is not confirmed until the whole amount is in.
     if order.get("source") == "website" and (
             _dbc.book_amount_paid(order_code) < _order_totals(order)["grand_total"]):
@@ -2720,6 +2841,14 @@ def confirm_book_order(order_code: str) -> dict:
         "pradeep_commission":  bc.pradeep_commission_for(items),
         "confirmed_at":        datetime.now(timezone.utc).isoformat(),
     }
+    # Confirming a teacher's order IS the shop saying the money is in, so record
+    # that it collected. Otherwise the order reads 'confirmed' (= paid) while the
+    # settlement statement, which goes by who collected, still counts the whole
+    # amount against Divya's commission — the order and her statement would
+    # disagree about the same money.
+    if (order.get("source") == "divya"
+            and (order.get("payment_collected_by") or "") == "pending"):
+        confirm_fields["payment_collected_by"] = "oxygen"
     # Hard rule: Divya's own order is courier-free + commission-free.
     if bc.is_divya_phone(order.get("phone")):
         confirm_fields.update(commission=0.0, pradeep_commission=0.0,

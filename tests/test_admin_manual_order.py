@@ -64,9 +64,11 @@ def test_an_unpaid_phone_order_waits_for_the_full_amount(patched):
     assert row["status"] == "awaiting_payment"          # not 'confirmed'
     assert row["payment_collected_by"] == "pending"     # not Oxygen or Divya
     assert row["grand"] == 600 and h.payload["grand_total"] == 600
-    # no amount or caption of its own: the QR asks for the order total
+    # The QR asks for the whole order total, named explicitly so the amount the
+    # customer is shown cannot drift from the amount the order says it wants.
     assert qr["phone"] == "9744851875"
-    assert qr["amount"] is None and qr["caption"] is None
+    assert qr["amount"] == row["grand"] == 600
+    assert qr["caption"] is None        # the default payment caption
 
 
 def test_a_console_left_open_cannot_still_prebook(patched):
